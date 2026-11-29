@@ -409,6 +409,14 @@ pub(super) fn report_handoff_delivery(pending_handoff: &Option<PendingHandoff>) 
     }
 }
 
+/// Whether the wrapper may extract memory items from agent transcripts on its own.
+/// A missing or unreadable config keeps the long-standing default (on).
+pub(super) fn auto_memory_capture_enabled() -> bool {
+    raios_core::config::Config::load()
+        .map(|c| c.auto_memory_capture)
+        .unwrap_or(true)
+}
+
 /// Periodic background memory sync (silent - the TUI may be live). Returns the stop flag and the
 /// thread to join once the agent has exited.
 pub(super) fn spawn_memory_sync_thread(
@@ -438,7 +446,14 @@ pub(super) fn spawn_memory_sync_thread(
                     break;
                 }
                 if let Some(ref d) = dir {
-                    crate::session_memory::auto_sync_agent_memory(&agent_name, d, started, false);
+                    if auto_memory_capture_enabled() {
+                        crate::session_memory::auto_sync_agent_memory(
+                            &agent_name,
+                            d,
+                            started,
+                            false,
+                        );
+                    }
                 }
             }
         })
@@ -618,12 +633,16 @@ pub(super) fn sync_memory_after_session(
 ) {
     if success {
         if let Some(dir) = project_dir {
-            crate::session_memory::auto_sync_agent_memory(agent, dir, session_start_time, true);
-            if let (Some((_, run_id)), Some(input)) = (
-                session_ids.as_ref(),
-                wrapper_launch_input(agent, extra_args),
-            ) {
-                crate::session_memory::sync_wrapper_launch_input(agent, dir, run_id, input, true);
+            if auto_memory_capture_enabled() {
+                crate::session_memory::auto_sync_agent_memory(agent, dir, session_start_time, true);
+                if let (Some((_, run_id)), Some(input)) = (
+                    session_ids.as_ref(),
+                    wrapper_launch_input(agent, extra_args),
+                ) {
+                    crate::session_memory::sync_wrapper_launch_input(
+                        agent, dir, run_id, input, true,
+                    );
+                }
             }
             if agent.to_lowercase() == "claude" {
                 crate::session_memory::post_session_memory_prompt(dir, session_start_time);

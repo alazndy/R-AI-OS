@@ -313,6 +313,18 @@ lifecycle_interval_secs = 3600
 
 ---
 
+## 🧠 Automatic Memory Capture
+
+The agent wrapper extracts memory items from agent transcripts during and after each session. To turn this off, add the key at the top level of `~/.config/raios/config.toml`:
+
+```toml
+auto_memory_capture = false
+```
+
+Explicit commands (`raios mem sync`, `raios mem add`, `raios wrapper-note`) keep working.
+
+---
+
 ## 🖥️ VS Code Extension (v0.11.0)
 
 R-AI-OS ships a native VS Code extension that turns the IDE into a **Hybrid UI** — the control panel for your agent swarm directly in your sidebar.
