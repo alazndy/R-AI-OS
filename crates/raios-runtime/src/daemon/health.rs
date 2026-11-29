@@ -353,6 +353,7 @@ mod tests {
     // ─── run_health_pass ─────────────────────────────────────────────────
 
     use raios_core::entities::EntityProject;
+    use raios_core::test_support::IsolatedDb;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn project(root: &std::path::Path, name: &str, status: &str) -> EntityProject {
@@ -390,6 +391,8 @@ mod tests {
     }
 
     struct Fx {
+        // `check_project_fast` writes its cache through the default database path.
+        _isolated: IsolatedDb,
         dir: tempfile::TempDir,
         db: std::path::PathBuf,
         state: Arc<RwLock<DaemonState>>,
@@ -399,6 +402,7 @@ mod tests {
 
     impl Fx {
         async fn new(projects: &[(&str, &str)]) -> Self {
+            let isolated = IsolatedDb::new();
             let dir = tempfile::tempdir().unwrap();
             let db = dir.path().join("test.db");
             raios_core::db::migrate_existing(&rusqlite::Connection::open(&db).unwrap()).unwrap();
@@ -410,6 +414,7 @@ mod tests {
                 .collect();
             let (tx, rx) = broadcast::channel(64);
             Fx {
+                _isolated: isolated,
                 dir,
                 db,
                 state,
