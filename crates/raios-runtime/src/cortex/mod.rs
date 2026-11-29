@@ -59,7 +59,9 @@ impl Cortex {
     /// Skips files that haven't changed since last indexing.
     /// Hard-capped at MAX_FILES_PER_INDEX to avoid runaway indexing.
     pub fn index_workspace(&mut self, root: &Path) -> Result<usize> {
-        let mut indexed = 0usize;
+        // Memory files first, outside the cap: otherwise large projects use up
+        // the cap before any memory.md is reached.
+        let mut indexed = self.index_memory_files(root)?;
         let mut seen = 0usize;
 
         // Fetch registered projects to avoid blindly scanning the giant root directory
@@ -221,25 +223,40 @@ impl Cortex {
     pub fn index_memory_files(&mut self, root: &Path) -> Result<usize> {
         let mut indexed = 0usize;
 
-        let walker = WalkDir::new(root)
-            .max_depth(12)
-            .follow_links(false)
+        // Walk registered projects, not the whole root: the root can hold huge
+        // unrelated trees (caches, dotfiles). Fall back to root when none exist.
+        let mut roots: Vec<std::path::PathBuf> = raios_core::entities::load_entities(root)
             .into_iter()
-            .filter_entry(|e| {
-                let n = e.file_name().to_string_lossy();
-                !SKIP_DIRS.contains(&n.as_ref())
-                    && !e.path().components().any(|c| c.as_os_str() == ".pnpm")
-            })
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file());
+            .map(|p| p.local_path)
+            .filter(|p| p.exists())
+            .collect();
+        if roots.is_empty() {
+            roots.push(root.to_path_buf());
+        }
 
-        for entry in walker {
-            let name = entry.file_name().to_string_lossy();
-            if MEMORY_PATTERNS.iter().any(|p| name == *p) {
-                match self.index_file(entry.path()) {
-                    Ok(true) => indexed += 1,
-                    Ok(false) => {}
-                    Err(e) => eprintln!("[cortex] failed to index {}: {e}", entry.path().display()),
+        for dir in roots {
+            let walker = WalkDir::new(&dir)
+                .max_depth(12)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(|e| {
+                    let n = e.file_name().to_string_lossy();
+                    !SKIP_DIRS.contains(&n.as_ref())
+                        && !e.path().components().any(|c| c.as_os_str() == ".pnpm")
+                })
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().is_file());
+
+            for entry in walker {
+                let name = entry.file_name().to_string_lossy();
+                if MEMORY_PATTERNS.iter().any(|p| name == *p) {
+                    match self.index_file(entry.path()) {
+                        Ok(true) => indexed += 1,
+                        Ok(false) => {}
+                        Err(e) => {
+                            eprintln!("[cortex] failed to index {}: {e}", entry.path().display())
+                        }
+                    }
                 }
             }
         }

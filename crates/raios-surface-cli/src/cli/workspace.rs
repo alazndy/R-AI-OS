@@ -118,12 +118,12 @@ fn cmd_memory_search(query: &str, top: usize, dev_ops: &Path, json: bool) {
         }
     };
 
-    if cortex.chunk_count() == 0 {
-        eprintln!("Cortex index is empty — indexing memory files first…");
-        match cortex.index_memory_files(dev_ops) {
-            Ok(n) => eprintln!("Indexed {n} memory file(s)."),
-            Err(e) => eprintln!("Index error: {e}"),
-        }
+    // Unchanged files are skipped by mtime, so this is cheap when up to date and
+    // makes sure memory files exist even if the index was built by another command.
+    match cortex.index_memory_files(dev_ops) {
+        Ok(0) => {}
+        Ok(n) => eprintln!("Indexed {n} new or changed memory file(s)."),
+        Err(e) => eprintln!("Index error: {e}"),
     }
 
     let results = match cortex.search_with_filter(query, top, MEMORY_PATTERNS) {
@@ -135,7 +135,7 @@ fn cmd_memory_search(query: &str, top: usize, dev_ops: &Path, json: bool) {
     };
 
     if results.is_empty() {
-        eprintln!("No memory entries found for query. Try: raios cortex index");
+        eprintln!("No memory entries found for query. Try: raios cortex-index");
         return;
     }
 
