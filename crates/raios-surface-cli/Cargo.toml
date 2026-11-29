@@ -20,7 +20,7 @@ tokio = { version = "1", features = ["full"] }
 crossterm = "0.28"
 ratatui = "0.30"
 dirs = "5"
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = "0.10"
 walkdir = "2"
 notify = "6.1.1"
