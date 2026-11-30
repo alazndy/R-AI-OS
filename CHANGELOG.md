@@ -16,6 +16,7 @@
 - **Removed — security hooks:** the `[hooks]` policy section never ran any script. The code is removed. A policy file that still has the section loads as before.
 - **Fix — project status:** the git workers no longer write branch or dirty text into a project's status. Fixed statuses are respected, a paused project with a new commit becomes active, and the repeated hourly transitions stop. The project list shows the lifecycle status without the branch. The compile sentinel and the dependency audit now see the real status.
 - **Fix — daemon responsiveness:** the git scan no longer holds the shared state lock.
+- **Fix — port monitor:** a port is listed as active only when it accepts a connection.
 
 ## v3.11.0 — 2026-11-02
 

@@ -296,19 +296,7 @@ impl Server {
             tokio::spawn(async move {
                 let common_ports = [3000, 5173, 8080, 4200];
                 loop {
-                    let mut active = Vec::new();
-                    for &port in &common_ports {
-                        let addr = format!("127.0.0.1:{}", port);
-                        if tokio::time::timeout(
-                            port_probe_timeout,
-                            tokio::net::TcpStream::connect(&addr),
-                        )
-                        .await
-                        .is_ok()
-                        {
-                            active.push(port);
-                        }
-                    }
+                    let active = listening_ports(&common_ports, port_probe_timeout).await;
                     let msg = format!(
                         "{{\"event\":\"ActivePorts\",\"ports\":{}}}",
                         serde_json::to_string(&active).unwrap()
@@ -428,3 +416,39 @@ mod bootstrap_session_token_tests {
     }
 }
 // ─── END OF server.rs — all client handling is in handlers.rs ─────────────────
+
+/// The ports on localhost that accept a connection.
+async fn listening_ports(ports: &[u16], timeout: std::time::Duration) -> Vec<u16> {
+    let mut active = Vec::new();
+    for &port in ports {
+        let addr = format!("127.0.0.1:{}", port);
+        let attempt = tokio::time::timeout(timeout, tokio::net::TcpStream::connect(&addr)).await;
+        // A refused connection also finishes in time, so check the result too.
+        if matches!(attempt, Ok(Ok(_))) {
+            active.push(port);
+        }
+    }
+    active
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::listening_ports;
+
+    #[tokio::test]
+    async fn only_a_port_that_accepts_a_connection_is_listed() {
+        let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let open_port = open.local_addr().unwrap().port();
+        // Bound and released at once, so nothing listens on it.
+        let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+
+        let active =
+            listening_ports(&[closed_port, open_port], std::time::Duration::from_secs(2)).await;
+
+        assert_eq!(active, [open_port]);
+    }
+}
