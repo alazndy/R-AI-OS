@@ -74,6 +74,11 @@ pub struct Config {
     /// Whether agent wrapper shell functions are installed
     #[serde(default)]
     pub agent_wrapper_enabled: bool,
+    /// Whether the wrapper extracts memory items from agent transcripts on its own
+    /// (periodic and end-of-session heuristic sync). Explicit `raios mem sync`,
+    /// `raios mem add` and `raios wrapper-note` keep working when this is off.
+    #[serde(default = "Config::default_auto_memory_capture")]
+    pub auto_memory_capture: bool,
     #[serde(default)]
     pub daemon: DaemonConfig,
     /// Product Factory is opt-in until its lifecycle services are implemented
@@ -150,6 +155,7 @@ impl Default for Config {
             system_name: Self::default_system_name(),
             github_user: String::new(),
             agent_wrapper_enabled: false,
+            auto_memory_capture: true,
             daemon: DaemonConfig::default(),
             factory: FactoryConfig::default(),
             bootstrap: BootstrapConfig::default(),
@@ -160,6 +166,10 @@ impl Default for Config {
 impl Config {
     fn default_system_name() -> String {
         "k-ai-ra".to_string()
+    }
+
+    fn default_auto_memory_capture() -> bool {
+        true
     }
 
     /// Returns the path to the config file.
@@ -228,6 +238,7 @@ impl Config {
             system_name: Self::default_system_name(),
             github_user: String::new(),
             agent_wrapper_enabled: false,
+            auto_memory_capture: true,
             daemon: DaemonConfig::default(),
             factory: FactoryConfig::default(),
             bootstrap: BootstrapConfig::default(),
@@ -349,6 +360,35 @@ mod tests {
         assert!(config.daemon.port_monitor_interval_secs > 0);
         assert!(!config.factory.enabled);
         assert!(config.factory.storage.search_cache_path.is_none());
+    }
+
+    #[test]
+    fn auto_memory_capture_defaults_on_and_can_be_turned_off() {
+        assert!(Config::default().auto_memory_capture);
+
+        let legacy: Config = toml::from_str(
+            r#"
+dev_ops_path = "/tmp/devops"
+master_md_path = "/tmp/MASTER.md"
+skills_path = "/tmp/.agents/skills"
+"#,
+        )
+        .unwrap();
+        assert!(
+            legacy.auto_memory_capture,
+            "a config without the key keeps the old behaviour"
+        );
+
+        let off: Config = toml::from_str(
+            r#"
+dev_ops_path = "/tmp/devops"
+master_md_path = "/tmp/MASTER.md"
+skills_path = "/tmp/.agents/skills"
+auto_memory_capture = false
+"#,
+        )
+        .unwrap();
+        assert!(!off.auto_memory_capture);
     }
 
     #[test]

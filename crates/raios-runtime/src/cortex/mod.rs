@@ -18,7 +18,7 @@ pub mod embedder;
 pub mod store;
 
 use anyhow::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use walkdir::WalkDir;
 
@@ -59,7 +59,9 @@ impl Cortex {
     /// Skips files that haven't changed since last indexing.
     /// Hard-capped at MAX_FILES_PER_INDEX to avoid runaway indexing.
     pub fn index_workspace(&mut self, root: &Path) -> Result<usize> {
-        let mut indexed = 0usize;
+        // Memory files first, outside the cap: otherwise large projects use up
+        // the cap before any memory.md is reached.
+        let mut indexed = self.index_memory_files(root)?;
         let mut seen = 0usize;
 
         // Fetch registered projects to avoid blindly scanning the giant root directory
@@ -221,26 +223,16 @@ impl Cortex {
     pub fn index_memory_files(&mut self, root: &Path) -> Result<usize> {
         let mut indexed = 0usize;
 
-        let walker = WalkDir::new(root)
-            .max_depth(12)
-            .follow_links(false)
+        let projects: Vec<PathBuf> = raios_core::entities::load_entities(root)
             .into_iter()
-            .filter_entry(|e| {
-                let n = e.file_name().to_string_lossy();
-                !SKIP_DIRS.contains(&n.as_ref())
-                    && !e.path().components().any(|c| c.as_os_str() == ".pnpm")
-            })
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file());
+            .map(|p| p.local_path)
+            .collect();
 
-        for entry in walker {
-            let name = entry.file_name().to_string_lossy();
-            if MEMORY_PATTERNS.iter().any(|p| name == *p) {
-                match self.index_file(entry.path()) {
-                    Ok(true) => indexed += 1,
-                    Ok(false) => {}
-                    Err(e) => eprintln!("[cortex] failed to index {}: {e}", entry.path().display()),
-                }
+        for path in memory_files(root, &projects) {
+            match self.index_file(&path) {
+                Ok(true) => indexed += 1,
+                Ok(false) => {}
+                Err(e) => eprintln!("[cortex] failed to index {}: {e}", path.display()),
             }
         }
 
@@ -283,6 +275,40 @@ impl Cortex {
     pub fn file_count(&self) -> usize {
         self.engine.file_count()
     }
+}
+
+/// Memory files of the registered projects plus the root's own top level. The
+/// root can hold huge unrelated trees (caches, dotfiles), so it is walked fully
+/// only when no project is registered.
+fn memory_files(root: &Path, projects: &[PathBuf]) -> Vec<PathBuf> {
+    let mut walks: Vec<(&Path, usize)> = projects
+        .iter()
+        .filter(|p| p.exists())
+        .map(|p| (p.as_path(), 12))
+        .collect();
+    // Depth 1 keeps workspace-level files such as `<root>/MASTER.md`.
+    let root_depth = if walks.is_empty() { 12 } else { 1 };
+    walks.push((root, root_depth));
+
+    walks
+        .into_iter()
+        .flat_map(|(dir, depth)| {
+            WalkDir::new(dir)
+                .max_depth(depth)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(|e| {
+                    let n = e.file_name().to_string_lossy();
+                    !SKIP_DIRS.contains(&n.as_ref())
+                        && !e.path().components().any(|c| c.as_os_str() == ".pnpm")
+                })
+                .filter_map(|e| e.ok())
+                .filter(|e| {
+                    e.file_type().is_file() && MEMORY_PATTERNS.iter().any(|p| e.file_name() == *p)
+                })
+                .map(|e| e.into_path())
+        })
+        .collect()
 }
 
 // ─── Helper ───────────────────────────────────────────────────────────────────
@@ -395,5 +421,29 @@ mod tests {
         let filtered =
             filter_by_scope(results, std::path::Path::new("/home/alaz/dev/core/R-AI-OS"));
         assert!(filtered.is_empty());
+    }
+
+    #[test]
+    fn memory_files_cover_projects_and_root_top_level_only() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |rel: &str| {
+            let path = root.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "# x").unwrap();
+            path
+        };
+        let top = write("MASTER.md");
+        let nested = write("proj/docs/memory.md");
+        let unrelated = write("cache/memory.md");
+        write("proj/node_modules/pkg/CLAUDE.md");
+        write("proj/notes.md");
+
+        let mut found = super::memory_files(root.path(), &[root.path().join("proj")]);
+        found.sort();
+        assert_eq!(found, vec![top.clone(), nested.clone()]);
+
+        let mut all = super::memory_files(root.path(), &[]);
+        all.sort();
+        assert_eq!(all, vec![top, unrelated, nested]);
     }
 }
