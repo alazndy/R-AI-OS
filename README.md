@@ -305,7 +305,7 @@ See [`docs/ANKA.md`](docs/ANKA.md) for cache and authority boundaries.
 
 ### ⏳ Lifecycle Worker
 
-Background daemon task (`crates/raios-runtime/src/daemon/lifecycle.rs`) that keeps project status honest without manual upkeep. Every `lifecycle_interval_secs`, it checks each tracked project's last commit time and transitions status automatically:
+Background daemon task (`crates/raios-runtime/src/daemon/lifecycle.rs`) that keeps project status honest without manual upkeep. Every `lifecycle_interval_secs`, it checks each registered project's last commit time and transitions status automatically:
 
 | Transition | Trigger |
 | :--- | :--- |

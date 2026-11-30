@@ -27,16 +27,17 @@ pub fn load_entities(dev_ops: &Path) -> Vec<EntityProject> {
     // One-time migration from entities.json
     raios_core::db::import_from_json(dev_ops, &conn);
 
-    let projects = match raios_core::db::load_all_projects(&conn) {
-        Ok(rows) => rows
-            .into_iter()
-            .filter(|r| {
-                Path::new(&r.path).exists() && r.status != "waiting" && r.status != "beklemede"
-            })
-            .map(row_to_entity)
-            .collect(),
-        Err(_) => vec![],
-    };
+    listed_entities(raios_core::db::load_all_projects(&conn).unwrap_or_default())
+}
+
+/// The registered projects that a project list shows: present on disk, not on
+/// hold, and not nested in another listed project.
+pub fn listed_entities(rows: Vec<crate::db::DbProject>) -> Vec<EntityProject> {
+    let projects = rows
+        .into_iter()
+        .filter(|r| Path::new(&r.path).exists() && r.status != "waiting" && r.status != "beklemede")
+        .map(row_to_entity)
+        .collect();
     dedup_nested(projects)
 }
 

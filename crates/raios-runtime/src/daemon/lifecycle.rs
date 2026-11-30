@@ -61,8 +61,9 @@ pub async fn start_lifecycle_worker(
     }
 }
 
-/// One pass of the lifecycle worker: prune old activity rows, move each automatic-status project
-/// to the status its last commit age calls for, and broadcast fresh state when anything moved.
+/// One pass of the lifecycle worker: prune old activity rows, move each registered
+/// automatic-status project to the status its last commit age calls for, and broadcast fresh
+/// state when anything moved.
 /// `last_commit` returns a repo's last commit time (Unix seconds); the worker passes the real
 /// `git log`, tests pass a fake. Returns whether any project changed status.
 async fn run_lifecycle_pass(
@@ -74,18 +75,23 @@ async fn run_lifecycle_pass(
     archive_secs: u64,
     last_commit: &(dyn Fn(&std::path::Path) -> Option<u64> + Sync),
 ) -> bool {
-    let projects = {
-        let s = state.read().await;
-        s.projects.clone()
-    };
-
     prune_stale_activity_events(conn);
+
+    // Not the state list: it leaves out paused projects, which must be able to come back.
+    let projects = match raios_core::db::load_all_projects(conn) {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!("[Lifecycle] Failed to load projects: {e}");
+            return false;
+        }
+    };
 
     let mut updated = false;
 
     for proj in &projects {
+        let path = std::path::Path::new(&proj.path);
         // Skip projects without git
-        if !proj.local_path.join(".git").exists() {
+        if !path.join(".git").exists() {
             continue;
         }
 
@@ -96,18 +102,17 @@ async fn run_lifecycle_pass(
         }
 
         // Get last commit timestamp (Unix epoch seconds)
-        let last_commit_secs = last_commit(&proj.local_path);
+        let last_commit_secs = last_commit(path);
         let Some(last_ts) = last_commit_secs else {
             continue;
         };
 
         let age_secs = now_secs.saturating_sub(last_ts);
-        let path_str = proj.local_path.to_string_lossy().to_string();
 
         let new_status = next_lifecycle_status(current, age_secs, standby_secs, archive_secs);
 
         if let Some(status) = new_status {
-            if let Err(e) = raios_core::db::update_project_status(conn, &path_str, status) {
+            if let Err(e) = raios_core::db::update_project_status(conn, &proj.path, status) {
                 eprintln!("[Lifecycle] Failed to update {}: {e}", proj.name);
             } else {
                 log_transition_as_activity(conn, &proj.name, current, status);
@@ -124,23 +129,10 @@ async fn run_lifecycle_pass(
 
     if updated {
         // Reload state from DB and broadcast
-        let mut s = state.write().await;
         if let Ok(fresh) = raios_core::db::load_all_projects(conn) {
-            s.projects = fresh
-                .into_iter()
-                .filter(|r| std::path::Path::new(&r.path).exists() && r.status != "waiting")
-                .map(|r| raios_core::entities::EntityProject {
-                    name: r.name,
-                    category: r.category,
-                    local_path: std::path::PathBuf::from(r.path),
-                    github: r.github,
-                    status: r.status,
-                    stars: r.stars.map(|s| s as u32),
-                    last_commit: r.last_commit,
-                    version: r.version,
-                    version_nickname: r.nickname,
-                })
-                .collect();
+            let listed = raios_core::entities::listed_entities(fresh);
+            let mut s = state.write().await;
+            s.projects = listed;
             let msg = s.sync_payload();
             let _ = tx.send(msg.to_string());
         }
@@ -416,9 +408,12 @@ mod tests {
         assert!(fx.pass(&committed_days_ago(20)).await);
 
         assert_eq!(fx.db_status("quiet"), "beklemede");
-        assert_eq!(fx.state.read().await.projects[0].status, "beklemede");
+        assert!(
+            fx.state.read().await.projects.is_empty(),
+            "paused projects are not listed, as at startup"
+        );
         let msg = fx.rx.try_recv().expect("state was not broadcast");
-        assert!(msg.contains("StateSync") && msg.contains("beklemede"));
+        assert!(msg.contains("StateSync"));
         let logged: i64 = fx
             .conn
             .query_row(
@@ -445,6 +440,19 @@ mod tests {
 
         assert_eq!(fx.db_status("old"), "archived");
         assert_eq!(fx.db_status("back"), "active");
+    }
+
+    #[tokio::test]
+    async fn a_pass_reactivates_a_paused_project_that_startup_left_out_of_the_list() {
+        let mut fx = Fixture::new(&[("paused", "beklemede", true)]).await;
+        fx.state.write().await.projects.clear();
+
+        assert!(fx.pass(&committed_days_ago(1)).await);
+
+        assert_eq!(fx.db_status("paused"), "active");
+        let state = fx.state.read().await;
+        assert_eq!(state.projects.len(), 1);
+        assert_eq!(state.projects[0].status, "active");
     }
 
     #[tokio::test]
