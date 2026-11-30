@@ -235,14 +235,14 @@ impl Server {
             crate::evolution::start_evolution_worker(evolution_rx).await;
         });
 
-        // Dropping the watcher stops the file events, so keep it alive.
-        let _watcher = super::watch::start(
+        super::watch::start(
             &config.dev_ops_path,
             self.state.clone(),
             tx.clone(),
             telem_tx.clone(),
             cortex_tx,
             super::watch::BATCH_WINDOW,
+            super::watch::PROJECT_CHECK,
         );
 
         // Port Monitor Task
