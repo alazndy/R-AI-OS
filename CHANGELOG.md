@@ -17,6 +17,7 @@
 - **Fix — project status:** the git workers no longer write branch or dirty text into a project's status. Fixed statuses are respected, a paused project with a new commit becomes active, and the repeated hourly transitions stop. The project list shows the lifecycle status without the branch. The compile sentinel and the dependency audit now see the real status.
 - **Fix — daemon responsiveness:** the git scan no longer holds the shared state lock.
 - **Fix — port monitor:** a port is listed as active only when it accepts a connection.
+- **Fix — daemon connections:** a command is no longer lost when a broadcast arrives while it is being received. A client that does not authenticate within 10 seconds, or sends more than 4 KiB before it, is dropped. A short log timestamp no longer crashes the connection.
 
 ## v3.11.0 — 2026-11-02
 
