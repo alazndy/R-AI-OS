@@ -16,7 +16,7 @@ toml = "0.8"
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tokio = { version = "1", features = ["full"] }
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 uuid = { version = "1.23.1", features = ["v4", "serde"] }
 dirs = "5"
 notify = "6.1.1"
