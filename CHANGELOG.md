@@ -13,6 +13,7 @@
 - **Behaviour change — remote HTTP access:** `/api/approve` and A2A methods other than `tasks/get` and `tasks/list` answer 403 for a remote API key. A pending diff stays in the queue when it cannot be applied.
 - **Behaviour change — where approved changes are written:** only inside registered projects, and never into the R-AI-OS config directory, the active policy file or `.git`. Dangling symlinks are refused by all path checks.
 - **Behaviour change — Codex network access:** `raios` no longer enables sandbox network access for Codex. Commands that Codex runs have no network unless your Codex configuration allows it. `raios wrapper-note` now uses a private temp directory (`RAIOS_WRAPPER_NOTE_DIR` replaces `RAIOS_WRAPPER_NOTE_SOCKET`).
+- **Removed — security hooks:** the `[hooks]` policy section never ran any script. The code is removed. A policy file that still has the section loads as before.
 
 ## v3.11.0 — 2026-11-02
 

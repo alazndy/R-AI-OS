@@ -4,7 +4,6 @@ pub mod capabilities;
 pub mod egress;
 pub mod file_change;
 pub mod file_perms;
-pub mod hooks;
 pub mod license;
 pub mod patterns;
 pub mod policy;
@@ -30,7 +29,6 @@ pub use capabilities::{
 };
 pub use egress::EgressFilter;
 pub use file_perms::harden_file_perms;
-pub use hooks::{run_hook, HookOutcome, HookPayload};
 pub use license::{scan_licenses, LicenseDep, LicenseReport};
 pub use patterns::{scan_file, WATCHED_EXTS};
 pub use policy::{HubPolicy, PolicyAction, PolicyConfig, ToolCapabilities};

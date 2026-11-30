@@ -241,7 +241,6 @@ pub fn load_govern_snapshot(conn: &Connection) -> Result<GovernSnapshot, String>
                 egress: None,
                 rate_limits: None,
                 quarantine: None,
-                hooks: None,
             }
         });
 
