@@ -47,15 +47,17 @@ pub async fn handle_request_file_change<W: AsyncWriteExt + Unpin>(
     writer: &mut W,
 ) {
     let path = v["path"].as_str().unwrap_or("").to_string();
+    let mut approval_id = None;
     if let Ok(conn) = raios_core::db::open_db() {
-        if let Err(err) = raios_core::db::create_file_change_workflow(
+        match raios_core::db::create_file_change_workflow(
             &conn,
             &path,
             v["original"].as_str().unwrap_or(""),
             v["new"].as_str().unwrap_or(""),
             v["agent"].as_str().unwrap_or("unknown"),
         ) {
-            eprintln!("[Daemon] Failed to persist file change workflow: {}", err);
+            Ok(ids) => approval_id = Some(ids.approval_id),
+            Err(err) => eprintln!("[Daemon] Failed to persist file change workflow: {}", err),
         }
     }
     let mut s = state.write().await;
@@ -64,7 +66,7 @@ pub async fn handle_request_file_change<W: AsyncWriteExt + Unpin>(
     if let Some(approval) = s
         .pending_file_changes
         .iter()
-        .find(|a| a.path == path)
+        .find(|a| Some(&a.id) == approval_id.as_ref())
         .cloned()
     {
         let event = serde_json::json!({
@@ -76,15 +78,25 @@ pub async fn handle_request_file_change<W: AsyncWriteExt + Unpin>(
 }
 
 /// Returns `CmdResult::Continue` when the change was rejected (preserves original `continue` behaviour).
-pub async fn handle_approve_file_change(
+pub async fn handle_approve_file_change<W: AsyncWriteExt + Unpin>(
     v: &serde_json::Value,
     state: &SharedState,
+    writer: &mut W,
 ) -> super::CmdResult {
     if let Some(id_str) = v["id"].as_str() {
+        // No default: a missing or mistyped decision must never approve.
+        let Some(approved) = v["approved"].as_bool() else {
+            let r = serde_json::json!({
+                "event": "FileChangeError",
+                "id": id_str,
+                "error": "'approved' must be true or false"
+            });
+            let _ = writer.write_all(format!("{}\n", r).as_bytes()).await;
+            return super::CmdResult::Ok;
+        };
         let mut s = state.write().await;
         if let Some(pos) = s.pending_file_changes.iter().position(|a| a.id == id_str) {
             let approval = s.pending_file_changes.remove(pos);
-            let approved = v["approved"].as_bool().unwrap_or(true);
             let workflow_ids = approval_workflow_ids(&approval);
 
             if !approved {
@@ -311,4 +323,64 @@ pub async fn handle_reject_diff<W: AsyncWriteExt + Unpin>(
     drop(s);
     let r = serde_json::json!({ "event": "DiffRejected", "id": diff_id });
     let _ = writer.write_all(format!("{}\n", r).as_bytes()).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::state::{DaemonState, FileChangeApproval};
+    use raios_core::test_support::IsolatedDb;
+
+    #[tokio::test]
+    async fn an_answer_without_a_boolean_decision_leaves_the_change_pending() {
+        let _db = IsolatedDb::new();
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("file.txt");
+        let state = DaemonState::new();
+        state.write().await.pending_file_changes = vec![FileChangeApproval {
+            id: "change-1".into(),
+            path: target.to_string_lossy().into_owned(),
+            original_content: String::new(),
+            new_content: "new".into(),
+            agent_name: "agent".into(),
+            task_id: None,
+            agent_run_id: None,
+            artifact_id: None,
+        }];
+
+        for request in [
+            serde_json::json!({"id": "change-1"}),
+            serde_json::json!({"id": "change-1", "approved": "false"}),
+            serde_json::json!({"id": "change-1", "approved": null}),
+        ] {
+            let mut answer = Vec::new();
+
+            handle_approve_file_change(&request, &state, &mut answer).await;
+
+            assert_eq!(
+                state.read().await.pending_file_changes.len(),
+                1,
+                "{request}"
+            );
+            assert!(!target.exists(), "{request}");
+            let event: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+            assert_eq!(event["event"], "FileChangeError", "{request}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_is_answered_with_its_own_change_not_an_older_one() {
+        let db = IsolatedDb::new();
+        let sessions = crate::session::SessionStore::new(db.dir().join("sessions.db"));
+        let state = DaemonState::new();
+        let mut answer = Vec::new();
+        for content in ["first", "second"] {
+            answer.clear();
+            let request = serde_json::json!({"path": "/tmp/same.txt", "new": content});
+            handle_request_file_change(&request, &state, &sessions, "s", &mut answer).await;
+        }
+
+        let event: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+        assert_eq!(event["approval"]["new_content"], "second");
+    }
 }

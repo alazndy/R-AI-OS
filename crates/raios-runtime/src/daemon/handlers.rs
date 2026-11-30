@@ -500,7 +500,9 @@ pub async fn handle_client_connection(h: ClientHandle) {
                         }
                         "ApproveFileChange" => {
                             if matches!(
-                                super::cmd::file::handle_approve_file_change(&v, &state_for_client).await,
+                                super::cmd::file::handle_approve_file_change(
+                                    &v, &state_for_client, &mut writer,
+                                ).await,
                                 super::cmd::CmdResult::Continue
                             ) {
                                 continue;
