@@ -1,10 +1,6 @@
 use crate::instinct::InstinctEngine;
 use raios_core::shield::AgentShield;
 use std::io::{self, IsTerminal, Write};
-#[cfg(unix)]
-use std::io::{BufRead, BufReader};
-#[cfg(unix)]
-use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::{
@@ -22,106 +18,17 @@ const MAX_WRAPPER_LAUNCH_INPUT_CHARS: usize = 600;
 mod claude_md;
 mod cleanup;
 mod detached;
+#[cfg(unix)]
+mod note_channel;
 mod phases;
 use claude_md::*;
 use cleanup::*;
 use detached::*;
+#[cfg(unix)]
+pub use note_channel::send_wrapper_note;
+#[cfg(unix)]
+use note_channel::{start_wrapper_note_ipc, WrapperNoteIpc};
 use phases::*;
-
-/// Codex's own `workspace-write` sandbox (its default for agentic shell
-/// commands) blocks all outbound sockets, including loopback TCP, unless
-/// this is set — live-verified against a real `codex exec` child: identical
-/// `Operation not permitted` failures with no flag and with a bare
-/// `--sandbox workspace-write`, success only once this exact key was passed.
-/// Namespaced under `sandbox_workspace_write`, so it is inert whenever
-/// Codex's effective sandbox is `read-only` or `danger-full-access` instead.
-/// This does widen network egress for every shell command Codex's own
-/// agentic loop runs while wrapped by `raios run codex` — an explicit,
-/// deliberate trade-off to make `wrapper-note` reachable out of the box,
-/// not an incidental side effect.
-const CODEX_NETWORK_ACCESS_CONFIG: &str = "sandbox_workspace_write.network_access=true";
-
-/// The one place a `codex` child is constructed, so the network-access
-/// override above can never be added at one call site and forgotten at
-/// the other.
-fn codex_command() -> Command {
-    let mut c = Command::new("codex");
-    c.arg("-c").arg(CODEX_NETWORK_ACCESS_CONFIG);
-    c
-}
-
-/// One line telling the user that `raios run codex` widens Codex's sandbox network access, so
-/// the trade-off documented on [`CODEX_NETWORK_ACCESS_CONFIG`] is visible at run time too.
-fn network_access_notice(agent: &str) -> Option<&'static str> {
-    agent.eq_ignore_ascii_case("codex").then_some(
-        "🌐 raios: Codex runs with sandbox network access ON (needed for wrapper-note); \
-         shell commands it runs can reach the network.",
-    )
-}
-
-/// A short-lived, wrapper-owned transport for sandboxed agent children. The
-/// child never opens workspace.db itself; the wrapper validates and persists
-/// the note on its behalf. Loopback TCP (not a Unix domain socket) is used
-/// deliberately: a real live test against `codex exec --sandbox
-/// workspace-write` showed Landlock denies `connect()` on a Unix socket even
-/// when its directory is explicitly allow-listed, while loopback TCP is
-/// reachable from inside that sandbox once `CODEX_NETWORK_ACCESS_CONFIG` is
-/// also passed to the child. The random opaque `run_id` UUID is the actual
-/// access-control boundary, not the transport's reachability.
-#[cfg(unix)]
-struct WrapperNoteIpc {
-    addr: SocketAddr,
-    stop: Arc<AtomicBool>,
-    worker: thread::JoinHandle<()>,
-}
-
-#[cfg(unix)]
-fn start_wrapper_note_ipc(run_id: String, project_path: String) -> std::io::Result<WrapperNoteIpc> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    let addr = listener.local_addr()?;
-    listener.set_nonblocking(true)?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let worker_stop = Arc::clone(&stop);
-    let worker = thread::spawn(move || {
-        while !worker_stop.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                    let payload = {
-                        let mut payload = String::new();
-                        let _ = BufReader::new(&mut stream).read_line(&mut payload);
-                        payload
-                    };
-                    let response = match serde_json::from_str::<serde_json::Value>(&payload) {
-                        Ok(value) if value["run_id"].as_str() == Some(run_id.as_str()) => {
-                            match value["note"].as_str() {
-                                Some(note) => match raios_core::db::open_db().and_then(|conn| {
-                                    raios_core::db::cp_record_wrapper_memory_note(&conn, &run_id, &project_path, note)
-                                }) {
-                                    Ok(event) => {
-                                        crate::session_memory::sync_wrapper_session_note(
-                                            &event.agent_name, &project_path, &run_id, note,
-                                        );
-                                        serde_json::json!({"recorded": true, "event_id": event.event_id}).to_string()
-                                    }
-                                    Err(error) => serde_json::json!({"recorded": false, "error": error.to_string()}).to_string(),
-                                },
-                                None => serde_json::json!({"recorded": false, "error": "missing note"}).to_string(),
-                            }
-                        }
-                        _ => serde_json::json!({"recorded": false, "error": "invalid wrapper note capability"}).to_string(),
-                    };
-                    let _ = stream.write_all(response.as_bytes());
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(_) => break,
-            }
-        }
-    });
-    Ok(WrapperNoteIpc { addr, stop, worker })
-}
 
 /// Informational invocations must not consume a pending handoff intended for
 /// an interactive work session.
@@ -185,7 +92,7 @@ fn handoff_agent_command(
             c
         }
         "codex" => {
-            let mut c = codex_command();
+            let mut c = Command::new("codex");
             if let Some(block) = handover_block {
                 c.arg(block);
             }
@@ -337,9 +244,6 @@ pub fn run_agent_with_session_labels(
 
     // For claude: inject session block into ~/.claude/CLAUDE.md so it's visible
     // inside Claude Code's own UI (system context, /status). Stripped on exit.
-    if let Some(notice) = network_access_notice(agent) {
-        eprintln!("{notice}");
-    }
     sweep_stale_session_block();
     let injected_claude_md = inject_claude_session_block(agent, &session_ids, &now_str);
 
@@ -357,7 +261,7 @@ pub fn run_agent_with_session_labels(
         }
         #[cfg(unix)]
         if let Some(ipc) = &wrapper_note_ipc {
-            cmd.env("RAIOS_WRAPPER_NOTE_SOCKET", ipc.addr.to_string());
+            cmd.env("RAIOS_WRAPPER_NOTE_DIR", &ipc.dir);
         }
     }
     // From here on the CLAUDE.md block and the note socket are released by `cleanup`, whichever
@@ -480,7 +384,7 @@ pub fn spawn_agent_detached(
             c
         }
         "codex" => {
-            let mut c = codex_command();
+            let mut c = Command::new("codex");
             c.arg(task_prompt);
             c
         }

@@ -90,8 +90,7 @@ impl RunCleanup {
     pub(super) fn release(&mut self) {
         #[cfg(unix)]
         if let Some(ipc) = self.note_ipc.take() {
-            ipc.stop.store(true, Ordering::Relaxed);
-            let _ = ipc.worker.join();
+            ipc.close();
         }
         if std::mem::take(&mut self.claude_md_injected) {
             strip_session_from_claude_md();

@@ -168,7 +168,8 @@ fn the_agent_sees_its_wrapper_session_and_the_session_block_is_removed_afterward
     f.fake_claude(
         "{ printf 'RUN=%s\\n' \"$RAIOS_WRAPPER_RUN_ID\"\n\
            printf 'PROJECT=%s\\n' \"$RAIOS_WRAPPER_PROJECT_PATH\"\n\
-           printf 'SOCKET=%s\\n' \"$RAIOS_WRAPPER_NOTE_SOCKET\"\n\
+           printf 'NOTE_DIR=%s\\n' \"$RAIOS_WRAPPER_NOTE_DIR\"\n\
+           printf 'NOTE_DIR_MODE=%s\\n' \"$(/usr/bin/stat -c %a \"$RAIOS_WRAPPER_NOTE_DIR\" 2>/dev/null || /usr/bin/stat -f %Lp \"$RAIOS_WRAPPER_NOTE_DIR\")\"\n\
            printf 'CLAUDE_MD_HAS_BLOCK=%s\\n' \"$(/usr/bin/grep -c 'RAIOS WRAPPER SESSION' \"$HOME/.claude/CLAUDE.md\" 2>/dev/null)\"\n\
          } > \"$RAIOS_TEST_SEEN\"",
     );
@@ -196,9 +197,14 @@ fn the_agent_sees_its_wrapper_session_and_the_session_block_is_removed_afterward
         .unwrap();
     assert_eq!(get("RUN"), run_id, "the child gets the recorded run id");
     assert_eq!(get("PROJECT"), f.project.to_str().unwrap());
+    assert_eq!(
+        get("NOTE_DIR_MODE"),
+        "700",
+        "a private note directory: {seen}"
+    );
     assert!(
-        get("SOCKET").starts_with("127.0.0.1:"),
-        "wrapper-note socket: {seen}"
+        !std::path::Path::new(&get("NOTE_DIR")).exists(),
+        "the note directory is removed after the run: {seen}"
     );
     assert_eq!(
         get("CLAUDE_MD_HAS_BLOCK"),

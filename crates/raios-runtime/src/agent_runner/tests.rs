@@ -42,20 +42,11 @@ fn detached_child_reaper_waits_for_short_lived_processes() {
 }
 
 #[test]
-fn only_codex_gets_the_network_access_notice() {
-    assert!(network_access_notice("codex").unwrap().contains("network"));
-    assert!(network_access_notice("Codex").is_some());
-    for other in ["claude", "opencode", "antigravity"] {
-        assert!(network_access_notice(other).is_none(), "{other}");
-    }
-}
-
-#[test]
-fn codex_command_always_enables_workspace_write_network_access() {
-    let cmd = codex_command();
+fn codex_is_launched_without_a_sandbox_override() {
+    // Codex keeps its own default: no network for the commands it runs.
+    let cmd = handoff_agent_command("codex", None, &[]).unwrap();
     assert_eq!(cmd.get_program(), "codex");
-    let args: Vec<&std::ffi::OsStr> = cmd.get_args().collect();
-    assert_eq!(args, vec!["-c", CODEX_NETWORK_ACCESS_CONFIG]);
+    assert_eq!(cmd.get_args().count(), 0);
 }
 
 #[test]
@@ -416,54 +407,40 @@ fn fresh_sigmap_is_reused_without_running_the_tool_again() {
     );
 }
 
-// ─── wrapper-note IPC — real loopback TCP transport ────────────────────
+// ─── wrapper-note channel ──────────────────────────────────────────────
 
 #[cfg(unix)]
 mod wrapper_note_ipc {
     use super::*;
     use rusqlite::params;
-    use std::io::Read;
-    use std::net::TcpStream;
 
     // `RAIOS_DB_PATH` is process-global; serialize with the crate-wide
     // `crate::DB_ENV_LOCK` (see lib.rs) so parallel `cargo test` threads
     // never race on the same env var with other tests in this binary.
 
-    // The listener's accept loop is a non-blocking poll (20ms interval,
-    // see start_wrapper_note_ipc), so a connect() can complete at the
-    // kernel level slightly before the worker thread is scheduled to
-    // accept() it. Under CI load (observed twice on macOS runners, with
-    // two different symptoms: a validation mismatch and a raw
-    // ConnectionReset) that window is enough for the OS to reset an
-    // established-but-not-yet-accepted connection. This is a transient
-    // test-harness timing issue, not a bug in the production capability
-    // check itself, so send_note retries the whole round-trip a few
-    // times before giving up rather than the test flaking outright.
-    fn send_note(addr: SocketAddr, run_id: &str, note: &str) -> serde_json::Value {
-        let payload = format!("{}\n", serde_json::json!({"run_id": run_id, "note": note}));
-        let mut last_err = None;
-        for attempt in 0..5 {
-            if attempt > 0 {
-                thread::sleep(Duration::from_millis(50));
-            }
-            let attempted: io::Result<serde_json::Value> = (|| {
-                let mut stream = TcpStream::connect(addr)?;
-                stream.write_all(payload.as_bytes())?;
-                let mut response = String::new();
-                stream.read_to_string(&mut response)?;
-                Ok(serde_json::from_str(&response).expect("server sent invalid JSON"))
-            })();
-            match attempted {
-                Ok(value) => return value,
-                Err(e) => last_err = Some(e),
-            }
-        }
-        panic!("send_note to {addr} failed after retries: {last_err:?}");
+    fn send_note(dir: &std::path::Path, run_id: &str, note: &str) -> serde_json::Value {
+        send_wrapper_note(dir, run_id, note).expect("the wrapper answers")
     }
 
-    fn stop(ipc: WrapperNoteIpc) {
-        ipc.stop.store(true, Ordering::Relaxed);
-        let _ = ipc.worker.join();
+    #[test]
+    fn links_planted_in_the_note_directory_are_not_followed() {
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("target");
+        std::fs::write(&target, "untouched").unwrap();
+        let ipc = start_wrapper_note_ipc("run".into(), "/tmp".into()).unwrap();
+        let dir = ipc.dir.clone();
+
+        // A link where the answer is written, and a request that is a link.
+        std::os::unix::fs::symlink(&target, dir.join("a.reply")).unwrap();
+        std::fs::write(dir.join("a.request"), "{}").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("b.request")).unwrap();
+        // A normal exchange afterwards proves the worker passed both and is alive.
+        assert_eq!(send_note(&dir, "wrong", "x")["recorded"], false);
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+        assert!(!dir.join("b.response").exists());
+        ipc.close();
+        assert!(!dir.exists(), "close removes the directory");
     }
 
     #[test]
@@ -513,29 +490,29 @@ mod wrapper_note_ipc {
             start_wrapper_note_ipc(run_b.clone(), "/tmp/raios-wrapper-note-test-b".to_string())
                 .unwrap();
 
-        // Legitimate note into each project's own socket succeeds.
-        let resp_a = send_note(ipc_a.addr, &run_a, "note for A");
+        // Legitimate note into each project's own channel succeeds.
+        let resp_a = send_note(&ipc_a.dir, &run_a, "note for A");
         assert_eq!(resp_a["recorded"], true, "resp_a = {resp_a}");
-        let resp_b = send_note(ipc_b.addr, &run_b, "note for B");
+        let resp_b = send_note(&ipc_b.dir, &run_b, "note for B");
         assert_eq!(resp_b["recorded"], true, "resp_b = {resp_b}");
 
-        // Cross-wiring: each socket only recognizes the run ID it was
+        // Cross-wiring: each channel only recognizes the run ID it was
         // started with, so presenting the *other* project's run ID must
-        // be rejected by the socket itself, never reach the DB as a
+        // be rejected by the channel itself, never reach the DB as a
         // write into the wrong project.
-        let cross_into_a = send_note(ipc_a.addr, &run_b, "cross leak into A");
+        let cross_into_a = send_note(&ipc_a.dir, &run_b, "cross leak into A");
         assert_eq!(
             cross_into_a["recorded"], false,
             "cross_into_a = {cross_into_a}"
         );
-        let cross_into_b = send_note(ipc_b.addr, &run_a, "cross leak into B");
+        let cross_into_b = send_note(&ipc_b.dir, &run_a, "cross leak into B");
         assert_eq!(
             cross_into_b["recorded"], false,
             "cross_into_b = {cross_into_b}"
         );
 
-        stop(ipc_a);
-        stop(ipc_b);
+        ipc_a.close();
+        ipc_b.close();
 
         let conn = raios_core::db::open_db().unwrap();
         let events_a: Vec<String> = conn

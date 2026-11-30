@@ -62,6 +62,8 @@ pub(crate) use raios_core::test_support::DB_ENV_LOCK;
 // IsolatedHome, control_plane::service snapshot_generation_on_in_memory_db)
 // must serialize on this SAME lock — separate per-module Mutexes don't
 // synchronize with each other (same bug class as DB_ENV_LOCK above).
+#[cfg(all(test, target_os = "linux"))]
+mod test_workspace;
 #[cfg(test)]
 pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
