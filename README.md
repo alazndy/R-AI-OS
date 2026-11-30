@@ -120,7 +120,9 @@ workspace_root = "/home/user/projects/my-app"
 
 ### Phase 2 — Policy Manager
 
-Every MCP tool call passes through a policy gate before execution. Rules are defined in `raios-policy.toml` and evaluated in order. Fail-closed by design: `confirm` rules in headless mode deny without an interactive prompt.
+Every MCP tool call passes through a policy gate before execution. Rules are defined in `raios-policy.toml` and evaluated in order.
+
+The file is read from the user config directory (`~/.config/raios/raios-policy.toml` on Linux), or from the path in `RAIOS_POLICY_PATH`. A file in the working directory is ignored. Without a file, the shipped [`raios-policy.toml`](raios-policy.toml) applies, built into the binaries. If the file cannot be read or parsed, everything is denied. `raios policy show` prints which one is in force. Fail-closed by design: `confirm` rules in headless mode deny without an interactive prompt.
 
 ```toml
 [tools]

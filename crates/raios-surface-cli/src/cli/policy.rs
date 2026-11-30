@@ -1,4 +1,5 @@
 use super::*;
+use raios_core::security::policy::PolicySource;
 use raios_core::security::{render_rules_toml, suggest_policy_rules, PolicyConfig};
 
 pub(super) fn cmd_policy(action: PolicyCmd, json: bool) {
@@ -217,8 +218,11 @@ fn apply_suggestions(s: &raios_core::security::PolicySuggestions, json: bool) {
     let path = match PolicyConfig::default_path() {
         Some(p) => p,
         None => {
+            let target = PolicyConfig::configured_path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "the config directory".into());
             eprintln!(
-                "  \x1b[31m✗\x1b[0m  No raios-policy.toml found (checked cwd and ~/.config/raios/) — create one before applying suggestions."
+                "  \x1b[31m✗\x1b[0m  No usable policy file at {target} — put a copy of the shipped raios-policy.toml there before applying suggestions."
             );
             return;
         }
@@ -256,27 +260,22 @@ fn apply_suggestions(s: &raios_core::security::PolicySuggestions, json: bool) {
 }
 
 fn cmd_show(json: bool) {
-    match PolicyConfig::try_load_default() {
-        Some(cfg) => {
-            if json {
-                println!("{}", serde_json::to_string_pretty(&cfg).unwrap_or_default());
-            } else {
-                println!(
-                    "\n  Default action: {}\n",
-                    cfg.tools.default_action.as_str()
-                );
-                for r in &cfg.tools.rules {
-                    println!("  {:<32} {}", r.name, r.action.as_str());
-                }
-                println!();
-            }
-        }
-        None => {
-            if json {
-                println!("{{\"loaded\":false}}");
-            } else {
-                println!("  No raios-policy.toml found (checked cwd and ~/.config/raios/).");
-            }
-        }
+    let (cfg, source) = PolicyConfig::load_active();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&cfg).unwrap_or_default());
+        return;
     }
+    match source {
+        PolicySource::File(path) => println!("\n  Source: {}", path.display()),
+        PolicySource::BuiltIn => println!("\n  Source: built-in rules (no policy file)"),
+        PolicySource::Invalid { path, error } => println!(
+            "\n  Source: {} cannot be used, so everything is denied.\n  {error}",
+            path.display()
+        ),
+    }
+    println!("  Default action: {}\n", cfg.tools.default_action.as_str());
+    for r in &cfg.tools.rules {
+        println!("  {:<32} {}", r.name, r.action.as_str());
+    }
+    println!();
 }

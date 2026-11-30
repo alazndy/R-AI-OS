@@ -1,9 +1,23 @@
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use raios_core::security::quarantine::QuarantineConfig;
 use raios_core::security::rate_limiter::RateLimitConfig;
+
+/// Environment variable naming a policy file outside the config directory.
+pub const POLICY_PATH_ENV: &str = "RAIOS_POLICY_PATH";
+
+/// The rules that apply when the user has no policy file.
+const BUILT_IN_POLICY: &str = include_str!("../../../../raios-policy.toml");
+
+/// Where the policy in force came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicySource {
+    File(PathBuf),
+    BuiltIn,
+    Invalid { path: PathBuf, error: String },
+}
 
 // ─── Config Schema ────────────────────────────────────────────────────────────
 
@@ -251,34 +265,87 @@ impl PolicyConfig {
         matches!(self.tool_action(tool_name), PolicyAction::Confirm)
     }
 
-    /// Try to load from default paths; returns `None` if not found (disabled).
+    /// The policy in force, wrapped for callers that treat policy as optional.
+    /// It is always `Some`: see [`Self::load_active`].
     pub fn try_load_default() -> Option<Self> {
-        // Try current dir first, then user config dir
-        for path in Self::candidate_paths()? {
-            if path.exists() {
-                if let Ok(config) = Self::load_from_file(&path) {
-                    return Some(config);
-                }
+        Some(Self::load_active().0)
+    }
+
+    /// The policy in force and where it came from.
+    ///
+    /// Only `RAIOS_POLICY_PATH` or the user's config directory are read, never
+    /// the working directory: that content belongs to whoever wrote the project.
+    /// Without a file the shipped rules apply; a file that cannot be used denies
+    /// everything, so a typo can never widen access.
+    pub fn load_active() -> (Self, PolicySource) {
+        let explicit = std::env::var_os(POLICY_PATH_ENV).is_some();
+        let Some(path) = Self::configured_path() else {
+            return (Self::built_in(), PolicySource::BuiltIn);
+        };
+        let missing = matches!(
+            std::fs::symlink_metadata(&path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        );
+        if missing && !explicit {
+            return (Self::built_in(), PolicySource::BuiltIn);
+        }
+        match Self::load_from_file(&path) {
+            Ok(config) => (config, PolicySource::File(path)),
+            Err(error) => {
+                // The parser's message quotes file content, so only the path is logged.
+                eprintln!(
+                    "[raios] security policy {} cannot be used; denying everything. \
+                     Run `raios policy show` for the reason.",
+                    path.display()
+                );
+                let error = error.to_string();
+                (Self::deny_all(), PolicySource::Invalid { path, error })
             }
         }
-        None
     }
 
-    /// Resolves the same candidate paths as `try_load_default`, but returns
-    /// the first one that *exists and parses successfully* — used by `raios
-    /// policy suggest --apply` to know which file to append accepted
-    /// suggestions to (must match what `try_load_default` would have loaded).
-    pub fn default_path() -> Option<std::path::PathBuf> {
-        Self::candidate_paths()?
-            .into_iter()
-            .find(|path| path.exists() && Self::load_from_file(path).is_ok())
+    /// Where the user's policy file belongs, whether or not it exists yet.
+    pub fn configured_path() -> Option<PathBuf> {
+        match std::env::var_os(POLICY_PATH_ENV) {
+            Some(path) => Some(path.into()),
+            None => Some(dirs::config_dir()?.join("raios").join("raios-policy.toml")),
+        }
     }
 
-    fn candidate_paths() -> Option<[std::path::PathBuf; 2]> {
-        Some([
-            std::env::current_dir().ok()?.join("raios-policy.toml"),
-            dirs::config_dir()?.join("raios").join("raios-policy.toml"),
-        ])
+    /// The policy file in use, if one is — `raios policy suggest --apply`
+    /// appends to this file.
+    pub fn default_path() -> Option<PathBuf> {
+        match Self::load_active().1 {
+            PolicySource::File(path) => Some(path),
+            PolicySource::BuiltIn | PolicySource::Invalid { .. } => None,
+        }
+    }
+
+    fn built_in() -> Self {
+        toml::from_str(BUILT_IN_POLICY).expect("the shipped raios-policy.toml parses")
+    }
+
+    fn deny_all() -> Self {
+        Self {
+            server: None,
+            filesystem: Self::built_in().filesystem,
+            tools: ToolsPolicy {
+                default_action: PolicyAction::Deny,
+                rules: vec![],
+            },
+            preflight: Some(PreflightPolicy {
+                enforce_before_run: true,
+            }),
+            egress: Some(EgressPolicy {
+                enabled: true,
+                deny_all: Some(true),
+                allowed_domains: vec![],
+                blocked_domains: vec![],
+            }),
+            rate_limits: None,
+            quarantine: None,
+            hooks: None,
+        }
     }
 }
 

@@ -432,9 +432,9 @@ mod steer_tool_tests {
     /// resolving `sender` from `RAIOS_AGENT_IDENTITY`.
     ///
     /// No production seam is added for this: `steer_agent_via_http` resolves
-    /// its port from `./raios-policy.toml` (checked before the config dir)
-    /// and its token from `dirs::config_dir()`, so redirecting the working
-    /// directory plus `HOME`/`XDG_CONFIG_HOME` to a tempdir is enough to aim
+    /// its port from the active policy and its token from
+    /// `dirs::config_dir()`, so pointing `RAIOS_POLICY_PATH` and
+    /// `HOME`/`XDG_CONFIG_HOME` at a tempdir is enough to aim
     /// the whole real path at a mock listener. That mutates process-global
     /// state, hence the mutex — same pattern, and same rationale, as
     /// `raios-runtime`'s `server/http/auth.rs` middleware tests.
@@ -451,16 +451,17 @@ mod steer_tool_tests {
             .expect("mock daemon port");
 
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        let original_cwd = std::env::current_dir().expect("cwd");
+        let original_policy = std::env::var("RAIOS_POLICY_PATH").ok();
         let original_home = std::env::var("HOME").ok();
         let original_xdg = std::env::var("XDG_CONFIG_HOME").ok();
         let original_identity = std::env::var("RAIOS_AGENT_IDENTITY").ok();
 
         // `[filesystem]`/`[tools]` are required fields on `PolicyConfig` — a
-        // file missing them fails to parse and `try_load_default()` silently
-        // returns `None`, which would leave the client on the default port.
+        // file missing them is rejected, which would leave the client on the
+        // default port.
+        let policy_path = tmp.path().join("raios-policy.toml");
         std::fs::write(
-            tmp.path().join("raios-policy.toml"),
+            &policy_path,
             format!(
                 "[filesystem]\nenforce_sandbox = false\nallowed_paths = []\nblocked_paths = []\n\n\
                  [tools]\ndefault_action = \"allow\"\n\n\
@@ -469,7 +470,7 @@ mod steer_tool_tests {
         )
         .expect("write policy");
 
-        std::env::set_current_dir(tmp.path()).expect("chdir to tempdir");
+        std::env::set_var("RAIOS_POLICY_PATH", &policy_path);
         std::env::set_var("HOME", tmp.path());
         std::env::remove_var("XDG_CONFIG_HOME");
         std::env::set_var("RAIOS_AGENT_IDENTITY", "codex_kaira");
@@ -488,7 +489,10 @@ mod steer_tool_tests {
 
         let request = mock_thread.join().expect("mock server thread panicked");
 
-        let _ = std::env::set_current_dir(&original_cwd);
+        match original_policy {
+            Some(v) => std::env::set_var("RAIOS_POLICY_PATH", v),
+            None => std::env::remove_var("RAIOS_POLICY_PATH"),
+        }
         match original_home {
             Some(v) => std::env::set_var("HOME", v),
             None => std::env::remove_var("HOME"),

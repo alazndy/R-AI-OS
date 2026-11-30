@@ -569,12 +569,7 @@ fn api_key_file() -> PathBuf {
 }
 
 fn policy_path() -> Option<PathBuf> {
-    // Standard raios-policy.toml locations
-    let candidates = [
-        dirs::config_dir()?.join("raios/raios-policy.toml"),
-        std::env::current_dir().ok()?.join("raios-policy.toml"),
-    ];
-    candidates.into_iter().find(|p| p.exists())
+    raios_core::security::PolicyConfig::configured_path().filter(|p| p.exists())
 }
 
 /// Masks a secret for display: first/last 4 chars visible, middle collapsed.
@@ -672,11 +667,6 @@ pub fn cmd_api_key_generate(force: bool) {
 
     // Write hash to policy.toml if it exists
     if let Some(pol_path) = policy_path() {
-        // policy_path() checks the global config dir first, then the current
-        // working directory — so running this command from inside *any*
-        // project that happens to have a raios-policy.toml silently rewrites
-        // that project's file instead of the global one. Make the target
-        // explicit so that's never a surprise.
         let content = fs::read_to_string(&pol_path).unwrap_or_default();
         let overwriting_existing = content.contains("api_key_hash");
         println!(
@@ -696,7 +686,8 @@ pub fn cmd_api_key_generate(force: bool) {
             println!("  Hash written to {}", pol_path.display());
         }
     } else {
-        println!("  Add this to your raios-policy.toml:\n");
+        println!("  No policy file yet. Copy the shipped raios-policy.toml to the");
+        println!("  config directory (see `raios policy show`), then add:\n");
         println!("  [server.hub]");
         println!("  bind_mode = \"tailscale\"");
         println!("  api_key_hash = \"{key_hash}\"\n");
