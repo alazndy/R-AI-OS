@@ -70,8 +70,9 @@ async fn announce(
         while let Ok(path) = paths.try_recv() {
             batch.insert(path);
         }
-        for path in batch {
-            let _ = tx.send(file_changed(&path));
+        // macOS also reports the directories around a change.
+        for path in batch.iter().filter(|path| !path.is_dir()) {
+            let _ = tx.send(file_changed(path));
         }
     }
 }
@@ -268,6 +269,15 @@ mod tests {
         assert_eq!(spelled("/private/var/work/a.md"), root.join("a.md"));
         assert_eq!(spelled("/var/work/a.md"), root.join("a.md"));
         assert_eq!(spelled("/elsewhere/a.md"), PathBuf::from("/elsewhere/a.md"));
+    }
+
+    #[tokio::test]
+    async fn a_directory_is_not_announced_as_a_changed_file() {
+        let mut run = running();
+
+        std::fs::create_dir(run.root.path().join("src")).unwrap();
+
+        assert!(announced(&mut run.telemetry).await.is_empty());
     }
 
     #[tokio::test]
