@@ -25,6 +25,14 @@ fn is_reportable(root: &Path, path: &Path) -> bool {
     })
 }
 
+/// `path` spelled below `root` when the system reports it below `resolved`.
+fn as_configured(root: &Path, resolved: &Path, path: PathBuf) -> PathBuf {
+    match path.strip_prefix(resolved) {
+        Ok(below) => root.join(below),
+        Err(_) => path,
+    }
+}
+
 fn file_changed(path: &Path) -> String {
     serde_json::json!({ "event": "FileChanged", "path": path.display().to_string() }).to_string()
 }
@@ -103,6 +111,8 @@ pub(super) fn start(
     tokio::spawn(announce(paths_rx, telem_tx, window));
 
     let watched = root.to_path_buf();
+    // macOS reports resolved paths; projects are matched as they are configured.
+    let resolved = root.canonicalize().unwrap_or_else(|_| watched.clone());
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(event) = res else {
             return;
@@ -113,6 +123,7 @@ pub(super) fn start(
             return;
         }
         for path in event.paths {
+            let path = as_configured(&watched, &resolved, path);
             if is_reportable(&watched, &path) {
                 let _ = paths_tx.send(path);
             }
@@ -223,7 +234,12 @@ mod tests {
         for ignored in ["target/a.rs", "node_modules/b.js", ".git/index", ".env"] {
             std::fs::write(root.join(ignored), "x").unwrap();
         }
-        let file = root.join("say \"hi\".md");
+        // Windows does not allow quotes in file names.
+        let file = root.join(if cfg!(windows) {
+            "say hi.md"
+        } else {
+            "say \"hi\".md"
+        });
         for text in ["one", "two", "three"] {
             std::fs::write(&file, text).unwrap();
         }
@@ -242,6 +258,16 @@ mod tests {
 
         let request = timeout(WAIT, run.cortex.recv()).await.expect("not indexed");
         assert!(matches!(request, Some(CortexRequest::IndexFile { path }) if path == inside));
+    }
+
+    #[test]
+    fn a_resolved_event_path_is_spelled_like_the_configured_root() {
+        let (root, resolved) = (Path::new("/var/work"), Path::new("/private/var/work"));
+        let spelled = |path: &str| as_configured(root, resolved, PathBuf::from(path));
+
+        assert_eq!(spelled("/private/var/work/a.md"), root.join("a.md"));
+        assert_eq!(spelled("/var/work/a.md"), root.join("a.md"));
+        assert_eq!(spelled("/elsewhere/a.md"), PathBuf::from("/elsewhere/a.md"));
     }
 
     #[tokio::test]
