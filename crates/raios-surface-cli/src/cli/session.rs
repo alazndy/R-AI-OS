@@ -165,19 +165,12 @@ pub(super) fn cmd_wrapper_note(note: &str, json: bool) -> Result<(), String> {
         .to_string_lossy()
         .into_owned();
     #[cfg(unix)]
-    if let Ok(addr) = std::env::var("RAIOS_WRAPPER_NOTE_SOCKET") {
-        let mut stream = TcpStream::connect(&addr)
-            .map_err(|e| format!("cannot reach wrapper note channel: {e}"))?;
-        let payload = format!("{}\n", serde_json::json!({"run_id": run_id, "note": note}));
-        stream
-            .write_all(payload.as_bytes())
-            .map_err(|e| format!("cannot send wrapper note: {e}"))?;
-        let mut response = String::new();
-        stream
-            .read_to_string(&mut response)
-            .map_err(|e| format!("cannot read wrapper note response: {e}"))?;
-        let response: serde_json::Value = serde_json::from_str(&response)
-            .map_err(|_| "invalid wrapper note response".to_string())?;
+    if let Ok(dir) = std::env::var("RAIOS_WRAPPER_NOTE_DIR") {
+        let response = raios_runtime::agent_runner::send_wrapper_note(
+            std::path::Path::new(&dir),
+            &run_id,
+            note,
+        )?;
         if response["recorded"] != true {
             return Err(response["error"]
                 .as_str()
@@ -211,10 +204,6 @@ pub(super) fn cmd_wrapper_note(note: &str, json: bool) -> Result<(), String> {
     }
     Ok(())
 }
-#[cfg(unix)]
-use std::io::{Read, Write};
-#[cfg(unix)]
-use std::net::TcpStream;
 
 pub(super) fn cmd_session_label(
     run_id: &str,

@@ -564,6 +564,10 @@ content to 500 characters, and rejects secret-like input before it reaches the
 database. Accepted notes become wrapper events and pass through the same
 project-bound L0→L3 memory pipeline.
 
+The note travels through a private temp directory, so it needs no network
+access. `raios` does not enable Codex sandbox network access; set it in your
+Codex configuration if commands run by Codex need it.
+
 ```toml
 [daemon]
 startup_bm25_indexing = true

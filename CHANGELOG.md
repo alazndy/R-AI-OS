@@ -12,6 +12,7 @@
 - **Behaviour change — file change approval:** `ApproveFileChange` needs a boolean `approved`. Without it the daemon answers `FileChangeError` and the request stays pending. `RequestFileChange` now answers with the new request, not an older one for the same path.
 - **Behaviour change — remote HTTP access:** `/api/approve` and A2A methods other than `tasks/get` and `tasks/list` answer 403 for a remote API key. A pending diff stays in the queue when it cannot be applied.
 - **Behaviour change — where approved changes are written:** only inside registered projects, and never into the R-AI-OS config directory, the active policy file or `.git`. Dangling symlinks are refused by all path checks.
+- **Behaviour change — Codex network access:** `raios` no longer enables sandbox network access for Codex. Commands that Codex runs have no network unless your Codex configuration allows it. `raios wrapper-note` now uses a private temp directory (`RAIOS_WRAPPER_NOTE_DIR` replaces `RAIOS_WRAPPER_NOTE_SOCKET`).
 
 ## v3.11.0 — 2026-11-02
 
