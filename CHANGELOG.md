@@ -21,6 +21,7 @@
 - **Fix — file events:** validation and incremental indexing now receive file changes. Hidden, build and dependency paths are ignored, changes are collected for two seconds, and only files of registered projects are indexed. A changed `.rs` file starts `cargo check` for its project, so CPU use can rise.
 - **Fix — evolution worker:** the worker no longer stops for good after it misses a broadcast message.
 - **Fix — telemetry delivery:** port and file notices reach a connected client at once, not only after other traffic.
+- **Performance — file watching:** on Linux the daemon watches only the top level of the workspace and the directories of registered projects, not the whole workspace. New directories and newly registered projects are picked up, and the first setup no longer delays daemon startup.
 
 ## v3.11.0 — 2026-11-02
 

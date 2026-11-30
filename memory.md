@@ -69,6 +69,7 @@
 - An uncommitted `RAIOS_TRACE_DB` debug hook in `raios-core/src/db/mod.rs` (appends the calling thread's name to a file on every `db_path()`) sits in the dev working tree; it looks like leftover test-isolation tracing and should not ship.
 
 ## Change Log & Agent Trail
+- [2026-11-30] [Claude Kaira]: The daemon watches the workspace top level and registered project directories on Linux (one inotify watch per directory). macOS and Windows keep one recursive watch. The TUI watchers run only without the daemon and are unchanged.
 - [2026-11-30] [Claude Kaira]: A broadcast receiver in the daemon must skip `Lagged` and stop only on `Closed`. Client telemetry is a `select!` branch. The daemon log is `~/.config/raios/aiosd.log`.
 - [2026-11-30] [Claude Kaira]: Fixed the port monitor, the daemon client read loop, and file events. File events use the telemetry channel (`daemon/watch.rs`). Index only registered projects.
 - [2026-11-30] [Claude Kaira]: `status` is a lifecycle value only; git workers must not write it. Old statuses were not repaired. The user decides later which projects to pin.
