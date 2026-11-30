@@ -8,6 +8,9 @@
 - **Security updates:** `openssl` 0.10.82, `url` 2.5.9, and `rusqlite` 0.41 (bundled SQLite 3.54) fix RustSec advisories in both Cargo workspaces.
 - **Behaviour change — security policy loading:** the policy is read only from the user config directory or `RAIOS_POLICY_PATH`, no longer from the working directory. Without a file the shipped rules apply (before: no rules); a file that cannot be used denies everything. Under the shipped rules, tools marked `confirm` are refused where nothing can ask. `GetLogs`, `CortexReindex`, `RequestFileChange`, `ApproveFileChange`, `ApproveDiff` and `RejectDiff` are now allowed.
 - **Memory search covers projects on hold:** `memory.md` files of `beklemede` and `waiting` projects are indexed again.
+- **README security examples:** the `[filesystem]` and `[egress]` examples now match the policy format. The old ones could not be loaded.
+- **Behaviour change — file change approval:** `ApproveFileChange` needs a boolean `approved`. Without it the daemon answers `FileChangeError` and the request stays pending. `RequestFileChange` now answers with the new request, not an older one for the same path.
+- **Behaviour change — remote HTTP access:** `/api/approve` and A2A methods other than `tasks/get` and `tasks/list` answer 403 for a remote API key. A pending diff stays in the queue when it cannot be applied.
 
 ## v3.11.0 — 2026-11-02
 

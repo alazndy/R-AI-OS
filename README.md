@@ -109,14 +109,16 @@ crates/raios-core/src/security/
 
 ### Phase 1 — Filesystem Jail
 
-Prevents agents from reading or writing outside their designated workspace boundary. Uses path canonicalization to defeat traversal attacks.
+Paths that an agent passes to an MCP tool must stay inside the workspace root (`dev_ops_path` in the R-AI-OS config) and outside `blocked_paths`. Path canonicalization defeats traversal attacks. See the scope note above for the limits.
 
 ```toml
-# raios-policy.toml
-[sandbox]
-enabled = true
-workspace_root = "/home/user/projects/my-app"
+[filesystem]
+enforce_sandbox = true
+allowed_paths = []
+blocked_paths = ["~/.ssh", "~/.gnupg", "~/.aws"]
 ```
+
+A policy file needs this section and `[tools]`, with all of their keys. `blocked_paths` is enforced. `enforce_sandbox` is only shown in `raios` status views, and `allowed_paths` is not read yet.
 
 ### Phase 2 — Policy Manager
 
@@ -152,12 +154,15 @@ raios verify-chain -n 50    # show last 50 entries then verify
 
 ### Phase 4 — Egress Filter
 
-Domain-level allowlist/blocklist for HTTP/HTTPS calls made via MCP tools. Fail-closed: unrecognized domains are denied unless explicitly allowed.
+Domain-level allowlist/blocklist for HTTP/HTTPS calls made via MCP tools. While the filter is enabled it is fail-closed: a domain that is not in `allowed_domains` is denied. A policy file without an `[egress]` section turns the filter off.
 
 ```toml
 [egress]
-mode = "allowlist"
-allowed = ["api.anthropic.com", "api.openai.com", "*.github.com"]
+enabled = true
+deny_all = false
+# A leading dot also matches subdomains.
+allowed_domains = ["api.anthropic.com", "api.openai.com", ".github.com"]
+blocked_domains = []
 ```
 
 ### Redaction Engine
@@ -193,8 +198,10 @@ All three protocols share one event bus and one security kernel:
 | `GET` | `/api/plans` | Plans from `docs/superpowers/plans/*.md` with checkbox progress |
 | `GET` | `/api/git-status?path=<dir>` | Git branch + dirty/staged/modified/untracked for a workspace |
 | `GET` | `/api/swarm` | Active (non-terminal) swarm tasks |
-| `POST` | `/api/approve` | Approve a swarm task (merge branch) or pending diff (write file) |
+| `POST` | `/api/approve` | Approve a swarm task (merge branch) or pending diff (write file). Local session only |
 | `GET` | `/api/stream` | WebSocket — real-time kernel event stream |
+
+A remote API key proves identity but cannot change anything: approval, steering and control-plane commands are refused, and `/a2a` accepts only `tasks/get` and `tasks/list`.
 
 Notification client IDs must be 1–128 ASCII characters from `A-Z`, `a-z`, `0-9`, `-`, `_`, `.`, and `:`. The tray persists a per-install UUID in `~/.config/raios/notification-client-id`. Delivery cursors are stored server-side and advance by monotonic event ID, so distinct events sharing the same timestamp are not dropped. Repeated High/Critical security findings are emitted once while active and become eligible again only after they resolve and reappear.
 
