@@ -20,6 +20,7 @@
 - **Fix — daemon connections:** a command is no longer lost when a broadcast arrives while it is being received. A client that does not authenticate within 10 seconds, or sends more than 4 KiB before it, is dropped. A short log timestamp no longer crashes the connection.
 - **Fix — file events:** validation and incremental indexing now receive file changes. Hidden, build and dependency paths are ignored, changes are collected for two seconds, and only files of registered projects are indexed. A changed `.rs` file starts `cargo check` for its project, so CPU use can rise.
 - **Fix — evolution worker:** the worker no longer stops for good after it misses a broadcast message.
+- **Fix — telemetry delivery:** port and file notices reach a connected client at once, not only after other traffic.
 
 ## v3.11.0 — 2026-11-02
 

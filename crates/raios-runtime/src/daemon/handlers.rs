@@ -129,6 +129,7 @@ pub async fn handle_client_connection(h: ClientHandle) {
     let umai = h.umai;
 
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    use tokio::sync::broadcast::error::RecvError;
     let (reader, mut writer) = socket.split();
     let mut reader = BufReader::new(reader);
     let mut line = String::new();
@@ -182,6 +183,7 @@ pub async fn handle_client_connection(h: ClientHandle) {
     // `select!` drops the read when another branch wins. `read_until` keeps the
     // bytes it already took in `pending`; `read_line` would lose them.
     let mut pending = Vec::new();
+    let mut telem_open = true;
     loop {
         tokio::select! {
             res = reader.read_until(b'\n', &mut pending) => {
@@ -661,21 +663,19 @@ pub async fn handle_client_connection(h: ClientHandle) {
                     }
                 }
             }
-        }
 
-        // Telemetry channel — lossy, drain without blocking
-        loop {
-            match telem_rx.try_recv() {
-                Ok(msg) => {
-                    let mut payload = msg;
-                    payload.push('\n');
-                    if writer.write_all(payload.as_bytes()).await.is_err() {
-                        break;
+            // Telemetry channel — lossy: missed messages are skipped
+            msg_res = telem_rx.recv(), if telem_open => {
+                match msg_res {
+                    Ok(mut payload) => {
+                        payload.push('\n');
+                        if writer.write_all(payload.as_bytes()).await.is_err() {
+                            break;
+                        }
                     }
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => telem_open = false,
                 }
-                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
-                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => break,
-                Err(tokio::sync::broadcast::error::TryRecvError::Closed) => break,
             }
         }
     }
@@ -1119,5 +1119,36 @@ mod dispatch_loop_tests {
         };
         let found = tokio::time::timeout(std::time::Duration::from_secs(5), found).await;
         assert_eq!(found, Ok(true), "no {event} from the daemon");
+    }
+
+    #[tokio::test]
+    async fn telemetry_reaches_an_otherwise_idle_client() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let _home = IsolatedHome::new();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).await.unwrap();
+        let (socket, peer_addr) = listener.accept().await.unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut handle = test_client_handle(socket, peer_addr, "test-token".into(), &tmp);
+        // The daemon sends telemetry on its own channel.
+        let (telemetry, telem_rx) = tokio::sync::broadcast::channel(4);
+        handle.telem_rx = telem_rx;
+        let server_task = tokio::spawn(handle_client_connection(handle));
+
+        let (reader, mut writer) = client.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        writer.write_all(b"AUTH test-token\n").await.unwrap();
+        wait_for(&mut lines, "SessionStarted").await;
+        // Let the daemon reach its idle wait.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        telemetry
+            .send("{\"event\":\"ActivePorts\",\"ports\":[]}".into())
+            .unwrap();
+
+        wait_for(&mut lines, "ActivePorts").await;
+        drop((lines, writer));
+        let _ = server_task.await;
     }
 }
