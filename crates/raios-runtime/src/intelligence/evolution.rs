@@ -290,6 +290,24 @@ pub fn record_approval_decision(
 
 /// Subscribe to the broadcast channel and process job events indefinitely.
 /// Spawns its own sweep task for expired candidates.
+/// The next finished-job event, or `None` once the channel is closed.
+async fn next_job_event(rx: &mut broadcast::Receiver<String>) -> Option<serde_json::Value> {
+    loop {
+        // A burst can overrun the channel; only the missed messages are lost.
+        let msg = match rx.recv().await {
+            Ok(msg) => msg,
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => return None,
+        };
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(&msg) else {
+            continue;
+        };
+        if matches!(event["event"].as_str(), Some("JobComplete" | "JobFailed")) {
+            return Some(event);
+        }
+    }
+}
+
 pub async fn start_evolution_worker(mut rx: broadcast::Receiver<String>) {
     println!("[Evolution] Worker started.");
     let store = CandidateStore::new(CandidateStore::default_path());
@@ -308,14 +326,7 @@ pub async fn start_evolution_worker(mut rx: broadcast::Receiver<String>) {
         });
     }
 
-    while let Ok(msg) = rx.recv().await {
-        let Ok(event) = serde_json::from_str::<serde_json::Value>(&msg) else {
-            continue;
-        };
-        let kind = event["event"].as_str().unwrap_or("");
-        if kind != "JobComplete" && kind != "JobFailed" {
-            continue;
-        }
+    while let Some(event) = next_job_event(&mut rx).await {
         // We don't have the original description/command here — the job record in
         // SQLite does. Look it up by job_id.
         if let Some(job_id_str) = event["job_id"].as_str() {
@@ -338,6 +349,21 @@ fn lookup_job_meta(job_id: &str) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn the_worker_keeps_going_after_missed_messages() {
+        let (tx, mut rx) = tokio::sync::broadcast::channel(1);
+        for id in ["old", "new"] {
+            tx.send(format!(r#"{{"event":"JobComplete","job_id":"{id}"}}"#))
+                .unwrap();
+        }
+
+        let event = super::next_job_event(&mut rx).await;
+
+        assert_eq!(event.expect("the newest job")["job_id"], "new");
+        drop(tx);
+        assert!(super::next_job_event(&mut rx).await.is_none());
+    }
+
     use super::*;
 
     #[tokio::test]

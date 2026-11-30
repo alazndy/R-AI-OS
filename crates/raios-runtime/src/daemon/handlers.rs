@@ -101,6 +101,16 @@ fn check_auth_line(line: &str, server_token: &str) -> bool {
     }
 }
 
+/// The `HH:MM:SS` part of a stored timestamp.
+fn clock_time(ts: &str) -> &str {
+    ts.get(11..19).unwrap_or(ts)
+}
+
+/// Limits for a client that has not authenticated yet.
+const AUTH_LINE_LIMIT: u64 = 4096;
+const AUTH_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
 pub async fn handle_client_connection(h: ClientHandle) {
     let mut socket = h.socket;
     let addr = h.addr;
@@ -118,28 +128,27 @@ pub async fn handle_client_connection(h: ClientHandle) {
     let evolution_store_for_client = h.evolution_store;
     let umai = h.umai;
 
-    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    use tokio::sync::broadcast::error::RecvError;
     let (reader, mut writer) = socket.split();
     let mut reader = BufReader::new(reader);
     let mut line = String::new();
 
     // Authentication challenge
-    if let Ok(n) = reader.read_line(&mut line).await {
-        if n == 0 || !check_auth_line(&line, &server_token) {
-            println!(
-                "[Daemon] Auth failed for client {}. Dropping connection.",
-                addr
-            );
-            let _ = writer
-                .write_all(b"{\"event\":\"Error\",\"message\":\"Authentication failed\"}\n")
-                .await;
-            return;
-        }
-        println!("[Daemon] Client {} authenticated.", addr);
-    } else {
+    let mut limited = (&mut reader).take(AUTH_LINE_LIMIT);
+    let read = tokio::time::timeout(AUTH_TIMEOUT, limited.read_line(&mut line)).await;
+    // An over-long line is cut at the limit, so it can never match the token.
+    if !matches!(read, Ok(Ok(n)) if n > 0) || !check_auth_line(&line, &server_token) {
+        println!(
+            "[Daemon] Auth failed for client {}. Dropping connection.",
+            addr
+        );
+        let _ = writer
+            .write_all(b"{\"event\":\"Error\",\"message\":\"Authentication failed\"}\n")
+            .await;
         return;
     }
-    line.clear();
+    println!("[Daemon] Client {} authenticated.", addr);
 
     // Auto-start session
     let session_id = sessions_for_client.start("daemon-client", None);
@@ -155,7 +164,7 @@ pub async fn handle_client_connection(h: ClientHandle) {
                 let replay = serde_json::json!({
                     "event": "NewLog",
                     "log": {
-                        "timestamp": &ts[11..19].replace('T', "").chars().take(8).collect::<String>(),
+                        "timestamp": clock_time(&ts),
                         "sender": sender,
                         "content": content
                     }
@@ -171,10 +180,15 @@ pub async fn handle_client_connection(h: ClientHandle) {
         }
     }
 
+    // `select!` drops the read when another branch wins. `read_until` keeps the
+    // bytes it already took in `pending`; `read_line` would lose them.
+    let mut pending = Vec::new();
+    let mut telem_open = true;
     loop {
         tokio::select! {
-            res = reader.read_line(&mut line) => {
-                if res.unwrap_or(0) == 0 { break; }
+            res = reader.read_until(b'\n', &mut pending) => {
+                if res.is_err() || pending.is_empty() { break; }
+                let Ok(line) = String::from_utf8(std::mem::take(&mut pending)) else { break; };
 
                 if let Ok(query) = serde_json::from_str::<raios_contracts::Query>(&line) {
                     // The TUI Store is an envelope, so every typed snapshot query
@@ -193,7 +207,6 @@ pub async fn handle_client_connection(h: ClientHandle) {
                     if let Ok(serialized) = serde_json::to_string(&event) {
                         let _ = writer.write_all(format!("{serialized}\n").as_bytes()).await;
                     }
-                    line.clear();
                     continue;
                 }
 
@@ -231,7 +244,6 @@ pub async fn handle_client_connection(h: ClientHandle) {
                             }
                         }
                     }
-                    line.clear();
                     continue;
                 }
 
@@ -277,7 +289,6 @@ pub async fn handle_client_connection(h: ClientHandle) {
                             }
                         }
                     }
-                    line.clear();
                     continue;
                 }
 
@@ -299,7 +310,6 @@ pub async fn handle_client_connection(h: ClientHandle) {
                         let _ = writer
                             .write_all(format!("{}\n", umai_result.into_error_json()).as_bytes())
                             .await;
-                        line.clear();
                         continue;
                     }
 
@@ -480,7 +490,7 @@ pub async fn handle_client_connection(h: ClientHandle) {
                                         let msg = serde_json::json!({
                                             "event": "NewLog",
                                             "log": {
-                                                "timestamp": &ts[11..].chars().take(8).collect::<String>(),
+                                                "timestamp": clock_time(&ts),
                                                 "sender": sender,
                                                 "content": content
                                             }
@@ -641,7 +651,6 @@ pub async fn handle_client_connection(h: ClientHandle) {
                         _ => {}
                     }
                 }
-                line.clear();
             }
 
             // Control channel — guaranteed delivery, high priority
@@ -654,21 +663,19 @@ pub async fn handle_client_connection(h: ClientHandle) {
                     }
                 }
             }
-        }
 
-        // Telemetry channel — lossy, drain without blocking
-        loop {
-            match telem_rx.try_recv() {
-                Ok(msg) => {
-                    let mut payload = msg;
-                    payload.push('\n');
-                    if writer.write_all(payload.as_bytes()).await.is_err() {
-                        break;
+            // Telemetry channel — lossy: missed messages are skipped
+            msg_res = telem_rx.recv(), if telem_open => {
+                match msg_res {
+                    Ok(mut payload) => {
+                        payload.push('\n');
+                        if writer.write_all(payload.as_bytes()).await.is_err() {
+                            break;
+                        }
                     }
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => telem_open = false,
                 }
-                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
-                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => break,
-                Err(tokio::sync::broadcast::error::TryRecvError::Closed) => break,
             }
         }
     }
@@ -873,6 +880,38 @@ mod auth_handshake_tests {
 
         server_task.await.unwrap();
     }
+
+    /// Sends `first` and expects the daemon to give up on the connection.
+    async fn assert_dropped_before_auth(first: &[u8]) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let (socket, peer_addr) = listener.accept().await.unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let handle = test_client_handle(socket, peer_addr, "correct-token".into(), &tmp);
+        let server_task = tokio::spawn(handle_client_connection(handle));
+        client.write_all(first).await.unwrap();
+
+        let finished = tokio::time::timeout(std::time::Duration::from_secs(5), server_task).await;
+
+        finished.expect("the connection must be dropped").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_client_that_never_authenticates_is_dropped() {
+        assert_dropped_before_auth(b"").await;
+    }
+
+    #[tokio::test]
+    async fn an_endless_auth_line_is_dropped() {
+        assert_dropped_before_auth(&[b'a'; 8192]).await;
+    }
+
+    #[test]
+    fn a_short_timestamp_does_not_panic() {
+        assert_eq!(clock_time("2026-01-02T03:04:05Z"), "03:04:05");
+        assert_eq!(clock_time("03:04"), "03:04");
+    }
 }
 
 /// Covers the post-auth command dispatch loop — specifically, that a UMAI
@@ -1026,6 +1065,90 @@ mod dispatch_loop_tests {
         );
 
         drop(client);
+        let _ = server_task.await;
+    }
+
+    #[tokio::test]
+    async fn a_command_split_around_a_broadcast_is_still_processed() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let _home = IsolatedHome::new();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).await.unwrap();
+        let (socket, peer_addr) = listener.accept().await.unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let handle = test_client_handle(socket, peer_addr, "test-token".into(), &tmp);
+        let events = handle.tx.clone();
+        let server_task = tokio::spawn(handle_client_connection(handle));
+
+        let (reader, mut writer) = client.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        writer.write_all(b"AUTH test-token\n").await.unwrap();
+        wait_for(&mut lines, "SessionStarted").await;
+
+        writer
+            .write_all(b"{\"command\":\"VectorSearch\",")
+            .await
+            .unwrap();
+        // Let the daemon read the first half before the broadcast arrives.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        events.send("{\"event\":\"Ping\"}".into()).unwrap();
+        wait_for(&mut lines, "Ping").await;
+        writer
+            .write_all(b"\"query\":\"hello\",\"top_k\":5}\n")
+            .await
+            .unwrap();
+
+        wait_for(&mut lines, "VectorResults").await;
+        drop((lines, writer));
+        let _ = server_task.await;
+    }
+
+    async fn wait_for(
+        lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>>,
+        event: &str,
+    ) {
+        let found = async {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.contains(event) {
+                    return true;
+                }
+            }
+            false
+        };
+        let found = tokio::time::timeout(std::time::Duration::from_secs(5), found).await;
+        assert_eq!(found, Ok(true), "no {event} from the daemon");
+    }
+
+    #[tokio::test]
+    async fn telemetry_reaches_an_otherwise_idle_client() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let _home = IsolatedHome::new();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).await.unwrap();
+        let (socket, peer_addr) = listener.accept().await.unwrap();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut handle = test_client_handle(socket, peer_addr, "test-token".into(), &tmp);
+        // The daemon sends telemetry on its own channel.
+        let (telemetry, telem_rx) = tokio::sync::broadcast::channel(4);
+        handle.telem_rx = telem_rx;
+        let server_task = tokio::spawn(handle_client_connection(handle));
+
+        let (reader, mut writer) = client.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        writer.write_all(b"AUTH test-token\n").await.unwrap();
+        wait_for(&mut lines, "SessionStarted").await;
+        // Let the daemon reach its idle wait.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        telemetry
+            .send("{\"event\":\"ActivePorts\",\"ports\":[]}".into())
+            .unwrap();
+
+        wait_for(&mut lines, "ActivePorts").await;
+        drop((lines, writer));
         let _ = server_task.await;
     }
 }
