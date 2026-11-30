@@ -17,7 +17,12 @@
 //! `POST /a2a` itself stays behind the same auth middleware as every other
 //! `/api/*` route.
 
-use axum::{response::IntoResponse, Json};
+use axum::{
+    extract::Extension,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -102,8 +107,22 @@ impl A2aResponse {
 }
 
 /// POST /a2a — the JSON-RPC 2.0 dispatch entry point.
-pub(super) async fn handle_a2a(Json(req): Json<A2aRequest>) -> impl IntoResponse {
+pub(super) async fn handle_a2a(
+    Extension(actor): Extension<crate::control_plane::service::ControlActor>,
+    Json(req): Json<A2aRequest>,
+) -> Response {
     let id = req.id.clone().unwrap_or(Value::Null);
+    // Allow-list of read methods: anything else needs the control-plane owner.
+    if !matches!(req.method.as_str(), "tasks/get" | "tasks/list")
+        && !actor.may_mutate_control_plane()
+    {
+        let message = "this principal may only read tasks";
+        return (
+            StatusCode::FORBIDDEN,
+            Json(A2aResponse::err(id, -32001, message)),
+        )
+            .into_response();
+    }
     let result = match req.method.as_str() {
         "message/send" => a2a_message_send(&req.params),
         "tasks/get" => a2a_tasks_get(&req.params),
@@ -117,6 +136,7 @@ pub(super) async fn handle_a2a(Json(req): Json<A2aRequest>) -> impl IntoResponse
         Err(msg) if msg.starts_with("secret_detected:") => A2aResponse::err(id, -32010, msg),
         Err(msg) => A2aResponse::err(id, -32603, msg),
     })
+    .into_response()
 }
 
 /// `message/send`: creates a handoff exactly the way `raios handoff` does,

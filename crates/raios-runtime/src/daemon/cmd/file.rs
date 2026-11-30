@@ -229,9 +229,8 @@ pub async fn handle_approve_diff<W: AsyncWriteExt + Unpin>(
     writer: &mut W,
 ) -> super::CmdResult {
     let diff_id = v["id"].as_str().unwrap_or("").to_string();
-    let mut s = state.write().await;
-    if let Some(pos) = s.pending_diffs.iter().position(|d| d.id == diff_id) {
-        let diff = s.pending_diffs.remove(pos).unwrap();
+    let s = state.read().await;
+    if let Some(diff) = s.pending_diffs.iter().find(|d| d.id == diff_id).cloned() {
         drop(s);
         match decode_base64(&diff.proposed) {
             Ok(content) => {
@@ -278,6 +277,11 @@ pub async fn handle_approve_diff<W: AsyncWriteExt + Unpin>(
                 }
                 match std::fs::write(file_path, &content) {
                     Ok(_) => {
+                        state
+                            .write()
+                            .await
+                            .pending_diffs
+                            .retain(|d| d.id != diff_id);
                         let r = serde_json::json!({ "event": "DiffApproved", "id": diff_id });
                         let _ = writer.write_all(format!("{}\n", r).as_bytes()).await;
                     }
@@ -366,6 +370,30 @@ mod tests {
             let event: serde_json::Value = serde_json::from_slice(&answer).unwrap();
             assert_eq!(event["event"], "FileChangeError", "{request}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_diff_that_cannot_be_applied_stays_pending() {
+        let state = DaemonState::new();
+        state
+            .write()
+            .await
+            .pending_diffs
+            .push_back(crate::daemon::state::PendingDiff {
+                id: "diff-1".into(),
+                project: "p".into(),
+                file_path: "unused".into(),
+                original: String::new(),
+                proposed: "not base64!".into(),
+                agent: "agent".into(),
+                description: String::new(),
+                created_at: String::new(),
+            });
+        let mut answer = Vec::new();
+
+        handle_approve_diff(&serde_json::json!({"id": "diff-1"}), &state, &mut answer).await;
+
+        assert_eq!(state.read().await.pending_diffs.len(), 1);
     }
 
     #[tokio::test]

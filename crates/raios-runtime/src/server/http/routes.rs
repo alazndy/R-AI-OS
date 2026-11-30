@@ -1,7 +1,7 @@
 use axum::{
     extract::{Extension, Query, State},
     http::StatusCode,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     Json,
 };
 use base64::Engine;
@@ -71,9 +71,25 @@ pub(super) struct ApprovePayload {
 }
 
 pub(super) async fn handle_approve(
+    Extension(actor): Extension<crate::control_plane::service::ControlActor>,
     State(state): State<AppState>,
     Json(payload): Json<ApprovePayload>,
-) -> impl IntoResponse {
+) -> Response {
+    // Approving merges a branch or writes a file: same rule as `handle_steer`.
+    if !actor.may_mutate_control_plane() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "status": "error",
+                "message": "This authenticated principal is not authorized to approve changes",
+            })),
+        )
+            .into_response();
+    }
+    apply_approval(state, payload).await.into_response()
+}
+
+async fn apply_approval(state: AppState, payload: ApprovePayload) -> Json<serde_json::Value> {
     let swarm_store = Arc::new(crate::swarm::store::SwarmStore::new(
         crate::swarm::store::SwarmStore::default_path(),
     ));
@@ -99,13 +115,9 @@ pub(super) async fn handle_approve(
 
     let mut s = state.daemon_state.write().await;
     if let Some(pos) = s.pending_diffs.iter().position(|d| d.id == payload.task_id) {
-        let Some(diff) = s.pending_diffs.remove(pos) else {
-            return Json(
-                json!({ "status": "error", "message": "Pending diff disappeared before approval" }),
-            );
-        };
-        drop(s);
-
+        // The lock stays held while writing, so the diff is applied once and
+        // only leaves the queue when the write succeeded.
+        let diff = s.pending_diffs[pos].clone();
         if let Ok(content) = decode_base64(&diff.proposed) {
             let file_path = Path::new(&diff.file_path);
             if let Some(config) = Config::load() {
@@ -113,6 +125,7 @@ pub(super) async fn handle_approve(
                     if resolve_pending_diff_target(file_path, &allowed_base).is_some()
                         && std::fs::write(file_path, content).is_ok()
                     {
+                        s.pending_diffs.remove(pos);
                         return Json(
                             json!({ "status": "ok", "message": format!("File diff {} approved and written", payload.task_id) }),
                         );
@@ -774,5 +787,144 @@ mod notification_tests {
         assert!(validate_notification_client_id(&"a".repeat(129)).is_err());
         assert!(validate_notification_client_id("tray?client=other").is_err());
         assert!(validate_notification_client_id("tray/../../other").is_err());
+    }
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+    use crate::control_plane::service::ControlActor;
+    use crate::daemon::state::{DaemonState, PendingDiff};
+    use axum::{body::Body, http::Request, routing::post, Router};
+    use raios_core::test_support::IsolatedDb;
+    use tower::ServiceExt;
+
+    /// The swarm store opens the config directory, so tests redirect it.
+    struct Env {
+        _db: IsolatedDb,
+        _lock: std::sync::MutexGuard<'static, ()>,
+        _home: tempfile::TempDir,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl Env {
+        fn new() -> Self {
+            let lock = crate::TEST_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let home = tempfile::tempdir().unwrap();
+            let saved = ["HOME", "XDG_CONFIG_HOME"]
+                .map(|name| (name, std::env::var_os(name)))
+                .to_vec();
+            std::env::set_var("HOME", home.path());
+            std::env::set_var("XDG_CONFIG_HOME", home.path().join(".config"));
+            Self {
+                _db: IsolatedDb::new(),
+                _lock: lock,
+                _home: home,
+                saved,
+            }
+        }
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            for (name, value) in &self.saved {
+                match value {
+                    Some(v) => std::env::set_var(name, v),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    fn app_state() -> AppState {
+        AppState {
+            daemon_state: DaemonState::new(),
+            tx: tokio::sync::broadcast::channel(8).0,
+        }
+    }
+
+    async fn send(
+        state: AppState,
+        actor: ControlActor,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> StatusCode {
+        let router = Router::new()
+            .route("/api/approve", post(handle_approve))
+            .route("/a2a", post(super::super::a2a::handle_a2a))
+            .layer(Extension(actor))
+            .with_state(state);
+        let request = Request::post(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        router.oneshot(request).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn a_remote_principal_cannot_approve_or_send_messages() {
+        let _env = Env::new();
+        let remote = || ControlActor::remote_session("remote_api_key");
+
+        let approve = serde_json::json!({"task_id": "x"});
+        assert_eq!(
+            send(app_state(), remote(), "/api/approve", approve).await,
+            StatusCode::FORBIDDEN
+        );
+        let message = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "message/send",
+            "params": {"to": "claude_kaira", "text": "hello"}});
+        assert_eq!(
+            send(app_state(), remote(), "/a2a", message).await,
+            StatusCode::FORBIDDEN
+        );
+        let list = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tasks/list"});
+        assert_eq!(
+            send(app_state(), remote(), "/a2a", list).await,
+            StatusCode::OK
+        );
+        let message = serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "message/send",
+            "params": {"to": "claude_kaira", "text": "hello"}});
+        assert_eq!(
+            send(app_state(), ControlActor::local_session(), "/a2a", message).await,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn a_diff_that_cannot_be_written_stays_pending() {
+        let _env = Env::new();
+        let outside = tempfile::tempdir().unwrap();
+        let state = app_state();
+        state
+            .daemon_state
+            .write()
+            .await
+            .pending_diffs
+            .push_back(PendingDiff {
+                id: "diff-1".into(),
+                project: "p".into(),
+                file_path: outside
+                    .path()
+                    .join("missing/file.txt")
+                    .to_string_lossy()
+                    .into_owned(),
+                original: String::new(),
+                proposed: "bmV3".into(),
+                agent: "agent".into(),
+                description: String::new(),
+                created_at: String::new(),
+            });
+
+        send(
+            state.clone(),
+            ControlActor::local_session(),
+            "/api/approve",
+            serde_json::json!({"task_id": "diff-1"}),
+        )
+        .await;
+
+        assert_eq!(state.daemon_state.read().await.pending_diffs.len(), 1);
     }
 }

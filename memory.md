@@ -68,6 +68,7 @@
 - An uncommitted `RAIOS_TRACE_DB` debug hook in `raios-core/src/db/mod.rs` (appends the calling thread's name to a file on every `db_path()`) sits in the dev working tree; it looks like leftover test-isolation tracing and should not ship.
 
 ## Change Log & Agent Trail
+- [2026-11-30] [Claude Kaira]: Remote API keys can only read over HTTP approval and A2A routes (user decision). `DaemonState.pending_diffs` has no producer in the code.
 - [2026-11-30] [Claude Kaira]: `ApproveFileChange` no longer approves by default. Self-approval is not blocked: every client shares one session token, so a block needs a separate human identity (user decision).
 - [2026-11-30] [Claude Kaira]: README security examples now load as a policy; a test checks them. Only `filesystem.blocked_paths` is enforced; `allowed_paths` is not read.
 - [2026-11-30] [Claude Kaira]: On `fix/policy-loading`: `PolicyConfig::load_active` reads only the config directory or `RAIOS_POLICY_PATH`; the repo `raios-policy.toml` is compiled in as the default; an unusable file denies everything. Reason: a missing file must not mean no rules. `confirm` rules are refused on MCP and the legacy daemon protocol.
