@@ -455,35 +455,31 @@ action = "deny"
     /// parse. This test extracts the actual fenced example from README.md
     /// and parses it against the real schema, so a future doc/schema drift
     /// fails CI instead of only being found by a user's broken config.
+    /// The README's policy examples, put together, must be a file the loader
+    /// accepts: a rejected file denies everything.
     #[test]
-    fn readme_policy_manager_example_matches_current_schema() {
-        #[derive(serde::Deserialize)]
-        struct Wrapper {
-            tools: ToolsPolicy,
-        }
-
+    fn readme_security_examples_form_a_loadable_policy() {
         let readme_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
         let content =
             std::fs::read_to_string(&readme_path).expect("README.md should exist at repo root");
-
-        let after_marker = content
-            .split("### Phase 2 — Policy Manager")
+        let section = content
+            .split("### Phase 1 — Filesystem Jail")
             .nth(1)
-            .expect("README structure changed: 'Phase 2 — Policy Manager' heading missing");
-        let toml_snippet = after_marker
-            .split("```toml")
-            .nth(1)
-            .expect("no ```toml fence found after the Phase 2 heading")
-            .split("```")
+            .expect("README heading 'Phase 1 — Filesystem Jail' missing")
+            .split("### Redaction Engine")
             .next()
-            .expect("unterminated toml fence");
+            .unwrap();
+        let example: String = section
+            .split("```toml")
+            .skip(1)
+            .map(|rest| rest.split("```").next().expect("unterminated toml fence"))
+            .collect();
 
-        let parsed: Wrapper = toml::from_str(toml_snippet).unwrap_or_else(|e| {
-            panic!(
-                "README's Policy Manager example no longer parses as ToolsPolicy: {e}\n\nsnippet:\n{toml_snippet}"
-            )
+        let parsed: PolicyConfig = toml::from_str(&example).unwrap_or_else(|e| {
+            panic!("README policy examples are not a loadable policy: {e}\n{example}")
         });
+        assert!(parsed.filesystem.enforce_sandbox);
         assert_eq!(parsed.tools.default_action, PolicyAction::Confirm);
-        assert_eq!(parsed.tools.rules.len(), 2);
+        assert!(parsed.egress.is_some_and(|e| e.enabled));
     }
 }
