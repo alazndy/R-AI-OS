@@ -120,6 +120,8 @@ blocked_paths = ["~/.ssh", "~/.gnupg", "~/.aws"]
 
 A policy file needs this section and `[tools]`, with all of their keys. `blocked_paths` is enforced. `enforce_sandbox` is only shown in `raios` status views, and `allowed_paths` is not read yet.
 
+An approved file change (daemon or HTTP) is written only inside a registered project under the workspace root. It never reaches `blocked_paths`, the R-AI-OS config directory, the active policy file or a `.git` directory. A project that covers the home directory, or lies in one of its dot directories, does not count. A dangling symlink is refused.
+
 ### Phase 2 — Policy Manager
 
 Every MCP tool call passes through a policy gate before execution. Rules are defined in `raios-policy.toml` and evaluated in order.

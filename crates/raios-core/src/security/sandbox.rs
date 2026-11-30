@@ -15,6 +15,9 @@ fn resolve_target(target: &Path) -> Result<PathBuf> {
         target
             .canonicalize()
             .map_err(|e| anyhow!("Target path {:?} canonicalization failed: {}", target, e))
+    } else if target.symlink_metadata().is_ok() {
+        // A link without a destination: writing would follow it somewhere unchecked.
+        Err(anyhow!("Target path {:?} is a dangling link", target))
     } else {
         let parent = target
             .parent()
@@ -298,5 +301,18 @@ mod tests {
 
         assert!(guard.is_allowed(&sibling_dir));
         assert!(!guard.is_allowed(&blocked_dir.join("id_rsa")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_without_a_destination_is_refused() {
+        let ws = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link = ws.path().join("link");
+        std::os::unix::fs::symlink(outside.path().join("not-yet"), &link).unwrap();
+
+        assert!(SandboxGuard::new(ws.path().to_path_buf())
+            .check(&link)
+            .is_err());
     }
 }

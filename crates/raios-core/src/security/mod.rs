@@ -2,6 +2,7 @@ pub mod audit;
 pub mod auth;
 pub mod capabilities;
 pub mod egress;
+pub mod file_change;
 pub mod file_perms;
 pub mod hooks;
 pub mod license;

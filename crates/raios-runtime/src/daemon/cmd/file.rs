@@ -1,24 +1,8 @@
 use raios_core::config::Config;
+use raios_core::security::file_change::FileChangeBoundary;
 use tokio::io::AsyncWriteExt;
 
 type SharedState = std::sync::Arc<tokio::sync::RwLock<crate::daemon::state::DaemonState>>;
-
-fn validate_file_change_target(
-    target: &std::path::Path,
-    workspace: &std::path::Path,
-    blocked_paths: &[String],
-) -> Result<std::path::PathBuf, String> {
-    raios_core::security::sandbox::SandboxGuard::new(workspace.to_path_buf())
-        .with_blocked_paths(blocked_paths.to_vec())
-        .check(target)
-        .map_err(|e| e.to_string())
-}
-
-fn policy_blocked_paths() -> Vec<String> {
-    raios_core::security::PolicyConfig::try_load_default()
-        .map(|p| p.filesystem.blocked_paths)
-        .unwrap_or_default()
-}
 
 fn approval_workflow_ids(
     approval: &crate::daemon::state::FileChangeApproval,
@@ -116,12 +100,9 @@ pub async fn handle_approve_file_change<W: AsyncWriteExt + Unpin>(
             println!("[Daemon] Approved file change for: {}", approval.path);
             match Config::load() {
                 Some(config) => {
-                    let blocked_paths = policy_blocked_paths();
-                    match validate_file_change_target(
-                        std::path::Path::new(&approval.path),
-                        &config.dev_ops_path,
-                        &blocked_paths,
-                    ) {
+                    match FileChangeBoundary::current(&config.dev_ops_path)
+                        .check(std::path::Path::new(&approval.path))
+                    {
                         Ok(path) => match std::fs::write(path, &approval.new_content) {
                             Ok(_) => {
                                 if let (Some(ids), Ok(conn)) =
@@ -237,45 +218,20 @@ pub async fn handle_approve_diff<W: AsyncWriteExt + Unpin>(
                 let file_path = std::path::Path::new(&diff.file_path);
                 let config = Config::load()
                     .unwrap_or_else(|| Config::from_detect_result(Config::auto_detect()));
-                let allowed_base = match config.dev_ops_path.canonicalize() {
-                    Ok(p) => p,
-                    Err(_) => {
-                        let r = serde_json::json!({
-                            "event": "DiffError",
-                            "id": diff_id,
-                            "error": "could not resolve allowed base path"
-                        });
-                        let _ = writer.write_all(format!("{}\n", r).as_bytes()).await;
-                        return super::CmdResult::Disconnect;
-                    }
-                };
-                let canonical_target = match file_path.canonicalize() {
-                    Ok(p) => p,
-                    Err(_) => match file_path.parent().and_then(|p| p.canonicalize().ok()) {
-                        Some(parent) if parent.starts_with(&allowed_base) => {
-                            file_path.to_path_buf()
-                        }
-                        _ => {
+                let target =
+                    match FileChangeBoundary::current(&config.dev_ops_path).check(file_path) {
+                        Ok(target) => target,
+                        Err(error) => {
                             let r = serde_json::json!({
                                 "event": "DiffError",
                                 "id": diff_id,
-                                "error": "file path is outside workspace"
+                                "error": error
                             });
                             let _ = writer.write_all(format!("{}\n", r).as_bytes()).await;
                             return super::CmdResult::Disconnect;
                         }
-                    },
-                };
-                if !canonical_target.starts_with(&allowed_base) {
-                    let r = serde_json::json!({
-                        "event": "DiffError",
-                        "id": diff_id,
-                        "error": "file path is outside workspace"
-                    });
-                    let _ = writer.write_all(format!("{}\n", r).as_bytes()).await;
-                    return super::CmdResult::Disconnect;
-                }
-                match std::fs::write(file_path, &content) {
+                    };
+                match std::fs::write(&target, &content) {
                     Ok(_) => {
                         state
                             .write()
@@ -410,5 +366,55 @@ mod tests {
 
         let event: serde_json::Value = serde_json::from_slice(&answer).unwrap();
         assert_eq!(event["approval"]["new_content"], "second");
+    }
+
+    // Only Linux lets a test redirect the config directory through the environment.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn approvals_write_only_into_registered_projects() {
+        let env = crate::test_workspace::TestWorkspace::new();
+        let inside = env.project.join("inside.txt");
+        let outside = env.root.join("outside.txt");
+        let state = DaemonState::new();
+
+        for target in [&outside, &inside] {
+            let path = target.to_string_lossy().into_owned();
+            state.write().await.pending_file_changes = vec![FileChangeApproval {
+                id: "change-1".into(),
+                path: path.clone(),
+                original_content: String::new(),
+                new_content: "new".into(),
+                agent_name: "agent".into(),
+                task_id: None,
+                agent_run_id: None,
+                artifact_id: None,
+            }];
+            let request = serde_json::json!({"id": "change-1", "approved": true});
+            handle_approve_file_change(&request, &state, &mut Vec::new()).await;
+        }
+        assert!(inside.exists());
+        assert!(!outside.exists());
+
+        state
+            .write()
+            .await
+            .pending_diffs
+            .push_back(crate::daemon::state::PendingDiff {
+                id: "diff-1".into(),
+                project: "p".into(),
+                file_path: outside.to_string_lossy().into_owned(),
+                original: String::new(),
+                proposed: "bmV3".into(),
+                agent: "agent".into(),
+                description: String::new(),
+                created_at: String::new(),
+            });
+        handle_approve_diff(
+            &serde_json::json!({"id": "diff-1"}),
+            &state,
+            &mut Vec::new(),
+        )
+        .await;
+        assert!(!outside.exists());
     }
 }

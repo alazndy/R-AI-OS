@@ -11,6 +11,7 @@
 - **README security examples:** the `[filesystem]` and `[egress]` examples now match the policy format. The old ones could not be loaded.
 - **Behaviour change — file change approval:** `ApproveFileChange` needs a boolean `approved`. Without it the daemon answers `FileChangeError` and the request stays pending. `RequestFileChange` now answers with the new request, not an older one for the same path.
 - **Behaviour change — remote HTTP access:** `/api/approve` and A2A methods other than `tasks/get` and `tasks/list` answer 403 for a remote API key. A pending diff stays in the queue when it cannot be applied.
+- **Behaviour change — where approved changes are written:** only inside registered projects, and never into the R-AI-OS config directory, the active policy file or `.git`. Dangling symlinks are refused by all path checks.
 
 ## v3.11.0 — 2026-11-02
 

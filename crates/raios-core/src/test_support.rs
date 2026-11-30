@@ -81,7 +81,12 @@ mod tests {
 
     #[test]
     fn isolated_db_redirects_and_restores_the_db_path() {
-        let before = std::env::var_os("RAIOS_DB_PATH");
+        // Read under the lock: another test's guard may be live otherwise.
+        let current = || {
+            let _lock = DB_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            std::env::var_os("RAIOS_DB_PATH")
+        };
+        let before = current();
         {
             let iso = IsolatedDb::new();
             let inside = crate::db::db_path();
@@ -90,6 +95,6 @@ mod tests {
             let _conn = crate::db::open_db().expect("open isolated db");
             assert!(inside.exists());
         }
-        assert_eq!(std::env::var_os("RAIOS_DB_PATH"), before);
+        assert_eq!(current(), before);
     }
 }

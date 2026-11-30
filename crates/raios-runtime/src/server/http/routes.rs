@@ -7,10 +7,11 @@ use axum::{
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use raios_core::config::Config;
+use raios_core::security::file_change::FileChangeBoundary;
 
 use super::{plans, AppState};
 
@@ -121,10 +122,10 @@ async fn apply_approval(state: AppState, payload: ApprovePayload) -> Json<serde_
         if let Ok(content) = decode_base64(&diff.proposed) {
             let file_path = Path::new(&diff.file_path);
             if let Some(config) = Config::load() {
-                if let Ok(allowed_base) = config.dev_ops_path.canonicalize() {
-                    if resolve_pending_diff_target(file_path, &allowed_base).is_some()
-                        && std::fs::write(file_path, content).is_ok()
-                    {
+                if let Ok(target) =
+                    FileChangeBoundary::current(&config.dev_ops_path).check(file_path)
+                {
+                    if std::fs::write(target, content).is_ok() {
                         s.pending_diffs.remove(pos);
                         return Json(
                             json!({ "status": "ok", "message": format!("File diff {} approved and written", payload.task_id) }),
@@ -289,27 +290,6 @@ pub(super) async fn handle_swarm() -> impl IntoResponse {
         })
         .collect();
     Json(json!({ "tasks": tasks }))
-}
-
-fn resolve_pending_diff_target(file_path: &Path, allowed_base: &Path) -> Option<PathBuf> {
-    let resolved = if file_path.exists() {
-        file_path.canonicalize().ok()
-    } else {
-        let file_name = file_path.file_name()?;
-        file_path
-            .parent()
-            .and_then(|p| p.canonicalize().ok())
-            .map(|parent| parent.join(file_name))
-    }?;
-
-    // Compare against the canonicalized base too — otherwise this check spuriously
-    // rejects legitimate paths (and could as easily hide a real escape) whenever
-    // `allowed_base` isn't already fully resolved, e.g. macOS's /tmp -> /private/tmp
-    // symlink or Windows's \\?\ canonical prefix.
-    let allowed_base = allowed_base
-        .canonicalize()
-        .unwrap_or_else(|_| allowed_base.to_path_buf());
-    resolved.starts_with(&allowed_base).then_some(resolved)
 }
 
 pub(super) async fn handle_cp_query(
@@ -644,37 +624,6 @@ fn build_digest_summary(events: &[raios_core::db::ActivityEvent]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_pending_diff_target;
-    use tempfile::TempDir;
-
-    #[test]
-    fn resolve_pending_diff_target_accepts_existing_workspace_file() {
-        let tmp = TempDir::new().unwrap();
-        let file = tmp.path().join("src/lib.rs");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "").unwrap();
-
-        let resolved = resolve_pending_diff_target(&file, tmp.path()).unwrap();
-        assert_eq!(resolved, file.canonicalize().unwrap());
-    }
-
-    #[test]
-    fn resolve_pending_diff_target_rejects_path_without_filename() {
-        let tmp = TempDir::new().unwrap();
-        let resolved = resolve_pending_diff_target(std::path::Path::new(""), tmp.path());
-        assert!(resolved.is_none());
-    }
-
-    #[test]
-    fn resolve_pending_diff_target_rejects_outside_workspace() {
-        let tmp = TempDir::new().unwrap();
-        let outside = TempDir::new().unwrap();
-        let file = outside.path().join("other.rs");
-        std::fs::write(&file, "").unwrap();
-
-        let resolved = resolve_pending_diff_target(&file, tmp.path());
-        assert!(resolved.is_none());
-    }
 
     #[test]
     fn http_may_execute_rejects_human_approval_commands() {
@@ -926,5 +875,40 @@ mod access_tests {
         .await;
 
         assert_eq!(state.daemon_state.read().await.pending_diffs.len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_approved_diff_is_written_only_into_registered_projects() {
+        let env = crate::test_workspace::TestWorkspace::new();
+        for (target, written) in [
+            (env.root.join("outside.txt"), false),
+            (env.project.join("inside.txt"), true),
+        ] {
+            let state = app_state();
+            state
+                .daemon_state
+                .write()
+                .await
+                .pending_diffs
+                .push_back(PendingDiff {
+                    id: "diff-1".into(),
+                    project: "p".into(),
+                    file_path: target.to_string_lossy().into_owned(),
+                    original: String::new(),
+                    proposed: "bmV3".into(),
+                    agent: "agent".into(),
+                    description: String::new(),
+                    created_at: String::new(),
+                });
+            send(
+                state,
+                ControlActor::local_session(),
+                "/api/approve",
+                serde_json::json!({"task_id": "diff-1"}),
+            )
+            .await;
+            assert_eq!(target.exists(), written, "{target:?}");
+        }
     }
 }
