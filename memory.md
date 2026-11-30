@@ -69,6 +69,7 @@
 - An uncommitted `RAIOS_TRACE_DB` debug hook in `raios-core/src/db/mod.rs` (appends the calling thread's name to a file on every `db_path()`) sits in the dev working tree; it looks like leftover test-isolation tracing and should not ship.
 
 ## Change Log & Agent Trail
+- [2026-11-30] [Claude Kaira]: Fixed the port monitor, the daemon client read loop, and file events. File events use the telemetry channel (`daemon/watch.rs`). Index only registered projects.
 - [2026-11-30] [Claude Kaira]: `status` is a lifecycle value only; git workers must not write it. Old statuses were not repaired. The user decides later which projects to pin.
 - [2026-11-30] [Claude Kaira]: Removed `security/hooks.rs` and `[hooks]` (user decision): nothing called it, and it allowed on error.
 - [2026-11-30] [Claude Kaira]: `wrapper-note` moved from loopback TCP to a file channel; Codex network access stays at the Codex default (off). Verified in `codex sandbox` 0.172.0: network blocked, note recorded.

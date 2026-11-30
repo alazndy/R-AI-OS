@@ -2,7 +2,6 @@ use super::state::DaemonState;
 use crate::factory::Factory;
 use crate::proxy_store::{CapabilityProxy, CapabilityStore};
 use crate::session::SessionStore;
-use notify::{RecursiveMode, Watcher};
 use raios_core::config::Config;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -186,38 +185,6 @@ impl Server {
             s.cortex_tx = Some(cortex_tx.clone());
         }
 
-        let mut cortex_tx_rx = tx.subscribe();
-        let cortex_tx_for_watcher = cortex_tx.clone();
-        tokio::spawn(async move {
-            while let Ok(msg) = cortex_tx_rx.recv().await {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&msg) {
-                    if v["event"] == "FileChanged" {
-                        if let Some(path) = v["path"].as_str() {
-                            if super::cortex::is_indexable(path) {
-                                let _ = cortex_tx_for_watcher
-                                    .send(super::cortex::CortexRequest::IndexFile {
-                                        path: std::path::PathBuf::from(path),
-                                    })
-                                    .await;
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        let validation_tx_rx = tx.subscribe();
-        let validation_tx = tx.clone();
-        let validation_state = self.state.clone();
-        tokio::spawn(async move {
-            super::validation::start_validation_worker(
-                validation_state,
-                validation_tx_rx,
-                validation_tx,
-            )
-            .await;
-        });
-
         let sentinel_tx = tx.clone();
         let sentinel_state = self.state.clone();
         if daemon_cfg.enable_sentinel_worker {
@@ -268,23 +235,15 @@ impl Server {
             crate::evolution::start_evolution_worker(evolution_rx).await;
         });
 
-        let watcher_tx = telem_tx.clone();
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(event) = res {
-                for path in event.paths {
-                    let msg = format!(
-                        "{{\"event\":\"FileChanged\",\"path\":\"{}\"}}",
-                        path.display().to_string().replace("\\", "\\\\")
-                    );
-                    let _ = watcher_tx.send(msg);
-                }
-            }
-        })
-        .ok();
-
-        if let Some(ref mut w) = watcher {
-            w.watch(&config.dev_ops_path, RecursiveMode::Recursive).ok();
-        }
+        // Dropping the watcher stops the file events, so keep it alive.
+        let _watcher = super::watch::start(
+            &config.dev_ops_path,
+            self.state.clone(),
+            tx.clone(),
+            telem_tx.clone(),
+            cortex_tx,
+            super::watch::BATCH_WINDOW,
+        );
 
         // Port Monitor Task
         if daemon_cfg.enable_port_monitor {
