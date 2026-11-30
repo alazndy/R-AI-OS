@@ -68,6 +68,7 @@
 - An uncommitted `RAIOS_TRACE_DB` debug hook in `raios-core/src/db/mod.rs` (appends the calling thread's name to a file on every `db_path()`) sits in the dev working tree; it looks like leftover test-isolation tracing and should not ship.
 
 ## Change Log & Agent Trail
+- [2026-11-30] [Claude Kaira]: Memory indexing now covers every registered project, because `load_entities` drops projects on hold. Installed `master` 096e1e5 (#103); this machine runs the built-in security rules. Open: memory search often returns heading-only chunks.
 - [2026-11-30] [Claude Kaira]: On `fix/policy-loading`: `PolicyConfig::load_active` reads only the config directory or `RAIOS_POLICY_PATH`; the repo `raios-policy.toml` is compiled in as the default; an unusable file denies everything. Reason: a missing file must not mean no rules. `confirm` rules are refused on MCP and the legacy daemon protocol.
 - [2026-11-30] [Claude Kaira]: Added the `auto_memory_capture` config key (default `true`). Fixed memory indexing: memory files are indexed first, outside the 5,000-file cap, from registered projects plus the root top level. `raios memory` search quality is not re-measured.
 - [2026-11-30] [Claude Kaira]: Unblocked CI on `fix/ci-unblock`: updated `openssl`, `url`, `rusqlite` 0.41 (`raios-core` needs `fallible_uint`); the installer test uses `bash` as its stand-in daemon because `ubuntu-latest` 26.04 has multi-call coreutils. Lesson: do not share `target/` with a temporary worktree; stale `CARGO_MANIFEST_DIR` values break path tests.

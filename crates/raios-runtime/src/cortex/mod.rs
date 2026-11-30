@@ -223,12 +223,7 @@ impl Cortex {
     pub fn index_memory_files(&mut self, root: &Path) -> Result<usize> {
         let mut indexed = 0usize;
 
-        let projects: Vec<PathBuf> = raios_core::entities::load_entities(root)
-            .into_iter()
-            .map(|p| p.local_path)
-            .collect();
-
-        for path in memory_files(root, &projects) {
+        for path in memory_files(root, &memory_project_dirs(root)) {
             match self.index_file(&path) {
                 Ok(true) => indexed += 1,
                 Ok(false) => {}
@@ -275,6 +270,25 @@ impl Cortex {
     pub fn file_count(&self) -> usize {
         self.engine.file_count()
     }
+}
+
+/// Every registered project directory. A project on hold keeps its memory
+/// searchable, so `load_entities` (which drops those) is not enough on its own;
+/// it still provides the `entities.json` fallback.
+fn memory_project_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = raios_core::entities::load_entities(root)
+        .into_iter()
+        .map(|p| p.local_path)
+        .collect();
+    if let Ok(conn) = raios_core::db::open_db() {
+        match raios_core::db::load_all_projects(&conn) {
+            Ok(rows) => dirs.extend(rows.into_iter().map(|row| PathBuf::from(row.path))),
+            Err(e) => eprintln!("[cortex] could not list registered projects: {e}"),
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    dirs
 }
 
 /// Memory files of the registered projects plus the root's own top level. The
@@ -445,5 +459,40 @@ mod tests {
         let mut all = super::memory_files(root.path(), &[]);
         all.sort();
         assert_eq!(all, vec![top, unrelated, nested]);
+    }
+
+    #[test]
+    fn memory_is_indexed_for_projects_on_hold_too() {
+        let _db = raios_core::test_support::IsolatedDb::new();
+        let root = tempfile::tempdir().unwrap();
+        let conn = raios_core::db::open_db().unwrap();
+        let mut expected = Vec::new();
+        for status in ["active", "beklemede", "waiting", "archived"] {
+            let dir = root.path().join(status);
+            std::fs::create_dir_all(&dir).unwrap();
+            raios_core::db::upsert_project(
+                &conn,
+                status,
+                "test",
+                &dir.to_string_lossy(),
+                None,
+                status,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            expected.push(dir.canonicalize().unwrap());
+        }
+
+        let mut found: Vec<_> = super::memory_project_dirs(root.path())
+            .iter()
+            .map(|p| p.canonicalize().unwrap())
+            .collect();
+        found.sort();
+        found.dedup();
+        expected.sort();
+        assert_eq!(found, expected);
     }
 }
