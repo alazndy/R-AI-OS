@@ -228,10 +228,9 @@ mod tests {
 
 /// End-to-end tests for `auth_middleware` itself — everything above only
 /// covers the pure `effective_peer_ip` helper. `SessionTokenManager` and
-/// `PolicyConfig::try_load_default()` both resolve fixed, non-injectable
-/// paths (`$HOME/.config/raios/...`, and `./raios-policy.toml` in the
-/// current directory before that) — there's no dependency-injection seam,
-/// so these tests redirect HOME and the working directory to a tempdir for
+/// `PolicyConfig::try_load_default()` resolve paths from the environment
+/// (`$HOME/.config/raios/...`, or `RAIOS_POLICY_PATH`) — there's no
+/// dependency-injection seam, so these tests redirect HOME to a tempdir for
 /// their duration. That mutates process-global state, which is why every
 /// test here takes the crate-wide `TEST_ENV_LOCK` (see lib.rs), shared with
 /// the other env-redirecting test modules: cargo runs tests in one process
@@ -240,6 +239,7 @@ mod tests {
 mod middleware_integration_tests {
     use super::*;
     use axum::{body::Body, http::Request, middleware, routing::get, Router};
+    use raios_core::security::policy::POLICY_PATH_ENV;
     use tower::ServiceExt;
 
     fn peer(ip: &str) -> SocketAddr {
@@ -251,6 +251,7 @@ mod middleware_integration_tests {
         original_cwd: std::path::PathBuf,
         original_home: Option<String>,
         original_xdg_config_home: Option<String>,
+        original_policy_path: Option<String>,
         tmp: tempfile::TempDir,
     }
 
@@ -269,11 +270,14 @@ mod middleware_integration_tests {
             // must be cleared too, or a real value here would leak the real
             // session token/policy files into these tests.
             std::env::remove_var("XDG_CONFIG_HOME");
+            let original_policy_path = std::env::var(POLICY_PATH_ENV).ok();
+            std::env::remove_var(POLICY_PATH_ENV);
             Self {
                 _lock: lock,
                 original_cwd,
                 original_home,
                 original_xdg_config_home,
+                original_policy_path,
                 tmp,
             }
         }
@@ -288,25 +292,24 @@ mod middleware_integration_tests {
             SessionTokenManager::new().generate_and_save().unwrap()
         }
 
-        /// Writes `./raios-policy.toml` (checked before the config dir) with
-        /// the given hub section. `filesystem`/`tools` are required fields
-        /// on `PolicyConfig` (no serde default) — a file without them fails
-        /// to parse, and `try_load_default()` silently swallows that error
-        /// and returns `None`, which looks identical to "no policy file at
-        /// all" from the caller's side. Worth remembering: this is the same
-        /// class of silent-fallback gap as README's `default_action` bug.
+        /// Writes `policy` to a file and makes it the active one.
+        fn use_policy(&self, policy: String) {
+            let path = self.path().join("raios-policy.toml");
+            std::fs::write(&path, policy).unwrap();
+            std::env::set_var(POLICY_PATH_ENV, path);
+        }
+
+        /// Activates a policy with the given hub section. `filesystem`/`tools`
+        /// are required fields on `PolicyConfig`: a file without them is
+        /// rejected and everything is denied.
         fn write_policy_with_api_key(&self, plaintext_key: &str) {
             use sha2::{Digest, Sha256};
             let hash = format!("{:x}", Sha256::digest(plaintext_key.as_bytes()));
-            std::fs::write(
-                self.path().join("raios-policy.toml"),
-                format!(
-                    "[filesystem]\nenforce_sandbox = false\nallowed_paths = []\nblocked_paths = []\n\n\
+            self.use_policy(format!(
+                "[filesystem]\nenforce_sandbox = false\nallowed_paths = []\nblocked_paths = []\n\n\
                      [tools]\ndefault_action = \"confirm\"\n\n\
                      [server]\n[server.hub]\napi_key_hash = \"{hash}\"\n"
-                ),
-            )
-            .unwrap();
+            ));
         }
 
         fn write_policy_with_cors_origins(&self, origins: &[&str]) {
@@ -315,15 +318,11 @@ mod middleware_integration_tests {
                 .map(|o| format!("\"{o}\""))
                 .collect::<Vec<_>>()
                 .join(", ");
-            std::fs::write(
-                self.path().join("raios-policy.toml"),
-                format!(
-                    "[filesystem]\nenforce_sandbox = false\nallowed_paths = []\nblocked_paths = []\n\n\
+            self.use_policy(format!(
+                "[filesystem]\nenforce_sandbox = false\nallowed_paths = []\nblocked_paths = []\n\n\
                      [tools]\ndefault_action = \"confirm\"\n\n\
                      [server]\n[server.hub]\ncors_allowed_origins = [{origins_fmt}]\n"
-                ),
-            )
-            .unwrap();
+            ));
         }
     }
 
@@ -333,6 +332,10 @@ mod middleware_integration_tests {
             match &self.original_home {
                 Some(h) => std::env::set_var("HOME", h),
                 None => std::env::remove_var("HOME"),
+            }
+            match &self.original_policy_path {
+                Some(v) => std::env::set_var(POLICY_PATH_ENV, v),
+                None => std::env::remove_var(POLICY_PATH_ENV),
             }
             match &self.original_xdg_config_home {
                 Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
@@ -434,7 +437,7 @@ mod middleware_integration_tests {
     #[tokio::test]
     async fn remote_peer_without_api_key_hash_configured_is_unauthorized() {
         let _env = IsolatedEnv::new();
-        // No raios-policy.toml written at all — fail-closed, not fail-open.
+        // No policy file written at all — fail-closed, not fail-open.
         let req = with_bearer(request_from(peer("203.0.113.9")), "any-key-at-all");
         let res = test_router().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);

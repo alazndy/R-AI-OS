@@ -1,6 +1,7 @@
 # R-AI-OS Security Policy Configuration
 #
-# Shipped default. Machine-specific values (your hub API key hash, personal
+# Shipped default. It also applies, built into the binaries, when you have no
+# policy file of your own. Machine-specific values (your hub API key hash, personal
 # paths) belong in your own copy of this file, not here:
 #   * `raios hub api-key generate` writes `api_key_hash` under [server.hub].
 #   * Without an `api_key_hash`, remote hub access is refused (fail-closed).
@@ -158,21 +159,31 @@ action = "allow"
 name = "Handover"
 action = "confirm"
 
+# The editor and TUI send these on the user's behalf; "confirm" would refuse
+# them, because the daemon has no way to ask.
+[[tools.rules]]
+name = "GetLogs"
+action = "allow"
+
+[[tools.rules]]
+name = "CortexReindex"
+action = "allow"
+
 [[tools.rules]]
 name = "RequestFileChange"
-action = "confirm"
+action = "allow"
 
 [[tools.rules]]
 name = "ApproveFileChange"
-action = "confirm"
+action = "allow"
 
 [[tools.rules]]
 name = "ApproveDiff"
-action = "confirm"
+action = "allow"
 
 [[tools.rules]]
 name = "RejectDiff"
-action = "confirm"
+action = "allow"
 
 [[tools.rules]]
 name = "SubmitJob"
