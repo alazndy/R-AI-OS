@@ -98,14 +98,19 @@ check "also repairs the legacy aiosd.service" grep -qx 'ExecStart=/new/bin/aiosd
 echo "check_running_daemons"
 if [ -d /proc ]; then
   runbin="$work/run/aiosd"; mkdir -p "$work/run" "$work/new"
-  cp "$(type -P sleep)" "$runbin"
-  "$runbin" 60 & pid=$!; pids+=("$pid")
+  # bash, not sleep: coreutils can be one multi-call binary that exits when renamed.
+  # Reading a fifo keeps it alive without starting a child process.
+  cp "$(type -P bash)" "$runbin"
+  mkfifo "$work/run/hold"
+  "$runbin" -c 'read -r' <> "$work/run/hold" & pid=$!; pids+=("$pid")
   export STUB_PIDS="$pid"
 
   cp "$runbin" "$work/new/aiosd"
+  sleep 0.2
+  check "the stand-in daemon stays alive" kill -0 "$pid"
   check "passes when the running daemon is the installed binary" quiet check_running_daemons "$work/new"
 
-  cp "$(type -P true)" "$work/new/aiosd"
+  printf 'x' >> "$work/new/aiosd"
   out="$(check_running_daemons "$work/new" 2>&1)"; rc=$?
   check "fails when the installed binary differs from the running one" test "$rc" != 0
   check "...and says which pid is stale" grep -q "pid $pid" <<<"$out"
