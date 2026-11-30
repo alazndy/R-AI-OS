@@ -14,6 +14,8 @@
 - **Behaviour change — where approved changes are written:** only inside registered projects, and never into the R-AI-OS config directory, the active policy file or `.git`. Dangling symlinks are refused by all path checks.
 - **Behaviour change — Codex network access:** `raios` no longer enables sandbox network access for Codex. Commands that Codex runs have no network unless your Codex configuration allows it. `raios wrapper-note` now uses a private temp directory (`RAIOS_WRAPPER_NOTE_DIR` replaces `RAIOS_WRAPPER_NOTE_SOCKET`).
 - **Removed — security hooks:** the `[hooks]` policy section never ran any script. The code is removed. A policy file that still has the section loads as before.
+- **Fix — project status:** the git workers no longer write branch or dirty text into a project's status. Fixed statuses are respected, a paused project with a new commit becomes active, and the repeated hourly transitions stop. The project list shows the lifecycle status without the branch. The compile sentinel and the dependency audit now see the real status.
+- **Fix — daemon responsiveness:** the git scan no longer holds the shared state lock.
 
 ## v3.11.0 — 2026-11-02
 

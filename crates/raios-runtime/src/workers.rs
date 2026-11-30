@@ -20,7 +20,6 @@ pub enum RuntimeEvent {
 }
 
 const HEALTH_INTERVAL: Duration = Duration::from_secs(120);
-const GIT_INTERVAL: Duration = Duration::from_secs(180);
 const DISCOVERY_INTERVAL: Duration = Duration::from_secs(300);
 const SENTINEL_DEBOUNCE: Duration = Duration::from_millis(600);
 
@@ -39,7 +38,6 @@ pub fn spawn_embedded_workers(tx: Sender<RuntimeEvent>, dev_ops: PathBuf) {
 
     spawn_discovery_worker(tx.clone(), dev_ops.clone());
     spawn_health_worker(tx.clone(), dev_ops.clone());
-    spawn_git_worker(tx.clone(), dev_ops.clone());
     spawn_file_watcher(tx.clone(), dev_ops.clone());
     spawn_sentinel_worker(tx, dev_ops);
 }
@@ -67,42 +65,6 @@ fn spawn_health_worker(tx: Sender<RuntimeEvent>, dev_ops: PathBuf) {
                 tx.send(RuntimeEvent::HealthReport(reports)).ok();
             }
             thread::sleep(HEALTH_INTERVAL);
-        }
-    });
-}
-
-// ─── Git status ──────────────────────────────────────────────────────────────
-
-fn spawn_git_worker(tx: Sender<RuntimeEvent>, dev_ops: PathBuf) {
-    thread::spawn(move || {
-        thread::sleep(Duration::from_secs(10));
-        loop {
-            let mut projects = raios_core::entities::load_entities(&dev_ops);
-            let mut changed = false;
-
-            for proj in &mut projects {
-                if !proj.local_path.join(".git").exists() {
-                    continue;
-                }
-
-                let dirty = crate::filebrowser::git_is_dirty(&proj.local_path);
-                let new_status = match dirty {
-                    Some(true) => "dirty".to_string(),
-                    Some(false) => "clean".to_string(),
-                    None => proj.status.clone(),
-                };
-                if proj.status != new_status {
-                    proj.status = new_status;
-                    changed = true;
-                }
-            }
-
-            if changed {
-                let _ = raios_core::entities::save_entities(&dev_ops, projects.clone());
-                tx.send(RuntimeEvent::Projects(projects)).ok();
-            }
-
-            thread::sleep(GIT_INTERVAL);
         }
     });
 }
