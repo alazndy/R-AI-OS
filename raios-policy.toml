@@ -11,6 +11,8 @@ http_port = 42071 # Axum HTTP/WebSocket API adapter port
 
 [filesystem]
 enforce_sandbox = true
+# When this list has entries, `raios` file access is limited to them (inside the
+# workspace root, and `blocked_paths` still wins). Empty means no extra limit.
 allowed_paths = []
 # A leading `~` is expanded to the current user's home directory.
 blocked_paths = [

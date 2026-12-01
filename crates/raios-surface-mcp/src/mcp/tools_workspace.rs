@@ -351,10 +351,14 @@ impl McpServer {
     /// path if given (authorized through the single filesystem gate), otherwise
     /// the current working directory — the project the MCP server itself was
     /// launched from, chosen by whoever launched it rather than by the model,
-    /// so it is not re-checked.
+    /// so it is re-checked only when the policy sets `allowed_paths`.
     fn resolve_search_scope(&self, args: &Value) -> Result<std::path::PathBuf, String> {
         let Some(project) = args["path"].as_str() else {
-            return std::env::current_dir().map_err(|e| e.to_string());
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            if !self.allowed_paths.is_empty() {
+                self.authorize_path(&cwd)?;
+            }
+            return Ok(cwd);
         };
         let path = self.lookup_project(project)?;
         self.authorize_path(&path)?;
@@ -706,6 +710,25 @@ mod resolve_search_scope_tests {
         let server = super::McpServer::new_for_test();
         let scope = server.resolve_search_scope(&json!({})).unwrap();
         assert_eq!(scope, std::env::current_dir().unwrap());
+    }
+
+    #[test]
+    fn the_default_search_scope_is_checked_when_allowed_paths_is_set() {
+        let cwd = std::env::current_dir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mut server = super::McpServer::new_for_test();
+        server.config.dev_ops_path = cwd.clone();
+        server.active_caps = Some(raios_core::security::policy::ToolCapabilities {
+            fs_read: vec!["*".into()],
+            ..Default::default()
+        });
+
+        server.allowed_paths = vec![cwd.to_string_lossy().into_owned()];
+        assert_eq!(server.resolve_search_scope(&json!({})).unwrap(), cwd);
+
+        server.allowed_paths = vec![elsewhere.path().to_string_lossy().into_owned()];
+        let err = server.resolve_search_scope(&json!({})).unwrap_err();
+        assert!(err.starts_with("capability:"), "{err}");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! An integration test on purpose: it changes the working directory and the
 //! environment, so it needs a process of its own.
 
+use raios_core::security::file_change::FileChangeBoundary;
 use raios_core::security::policy::PolicyAction;
 use raios_core::security::{EgressFilter, PolicyConfig};
 use std::ffi::OsString;
@@ -132,6 +133,20 @@ fn an_explicit_path_is_used() {
     std::env::set_var("RAIOS_POLICY_PATH", file);
 
     assert_eq!(active().tool_action("SubmitJob"), &PolicyAction::Allow);
+}
+
+#[test]
+fn the_file_change_boundary_takes_the_allowed_paths_of_the_policy() {
+    let sandbox = Sandbox::new();
+    let policy = PERMISSIVE.replace("allowed_paths = []", "allowed_paths = [\"/srv/a\"]");
+    let file = sandbox.write(Path::new("custom.toml"), &policy);
+    std::env::set_var("RAIOS_POLICY_PATH", file);
+    std::env::set_var("RAIOS_DB_PATH", sandbox.dir.path().join("workspace.db"));
+
+    let boundary = FileChangeBoundary::current(Path::new("/srv"));
+
+    std::env::remove_var("RAIOS_DB_PATH");
+    assert_eq!(boundary.allowed_paths, ["/srv/a"]);
 }
 
 // Only Linux lets a test redirect the config directory through the environment.

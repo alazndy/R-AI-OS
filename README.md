@@ -85,10 +85,12 @@ The Security Kernel is the core of R-AI-OS. It enforces a **zero-trust model** f
 >
 > - **Filesystem checks** run at one gate (`McpServer::authorize_path`) that every
 >   path a tool receives from the caller (`project`, `path`, `project_path`) must pass:
->   inside the workspace root, outside `blocked_paths`, and the tool must declare a
->   filesystem capability. A new tool that resolves a path through the shared resolvers
+>   inside the workspace root, outside `blocked_paths`, inside `allowed_paths` when
+>   that list is set, and the tool must declare a filesystem capability. A new tool that resolves a path through the shared resolvers
 >   is covered automatically; one that opens a raw argument path itself would bypass it.
->   The default search scope (the server's own working directory) is not re-checked.
+>   The default search scope (the server's own working directory) is re-checked only
+>   when `allowed_paths` is set. Tools and resources that take no path are not limited
+>   by either list.
 >   `exec` capabilities remain declarative.
 > - **`confirm` over MCP** is returned to the caller as an error — there is no
 >   interactive prompt on that channel.
@@ -118,7 +120,9 @@ allowed_paths = []
 blocked_paths = ["~/.ssh", "~/.gnupg", "~/.aws"]
 ```
 
-A policy file needs this section and `[tools]`, with all of their keys. `blocked_paths` is enforced. `enforce_sandbox` is only shown in `raios` status views, and `allowed_paths` is not read yet.
+A policy file needs this section and `[tools]`, with all of their keys. `blocked_paths` is enforced. `allowed_paths` narrows the access: when it has entries, a path must also be inside one of them. It never reaches outside the workspace root, and `blocked_paths` still wins. A leading `~` is expanded; an entry that is not absolute matches nothing. An empty list does not narrow anything. `enforce_sandbox` is only shown in `raios` status views.
+
+These lists limit what `raios` itself opens for a caller. They do not sandbox the agent process.
 
 An approved file change (daemon or HTTP) is written only inside a registered project under the workspace root. It never reaches `blocked_paths`, the R-AI-OS config directory, the active policy file or a `.git` directory. A project that covers the home directory, or lies in one of its dot directories, does not count. A dangling symlink is refused.
 
