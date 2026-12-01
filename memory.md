@@ -69,6 +69,7 @@
 - An uncommitted `RAIOS_TRACE_DB` debug hook in `raios-core/src/db/mod.rs` (appends the calling thread's name to a file on every `db_path()`) sits in the dev working tree; it looks like leftover test-isolation tracing and should not ship.
 
 ## Change Log & Agent Trail
+- [2026-12-01] [Claude Kaira]: The shipped policy allows MCP `handover` for all installs (user decision B2). The daemon command `Handover` stays `confirm`.
 - [2026-12-01] [Claude Kaira]: MCP `handover` uses `Command::CreateHandoff`. The shipped policy does not list `handover`, so MCP refuses it by default. The user decides whether to allow it.
 - [2026-12-01] [Claude Kaira]: `DaemonState.projects` leaves out projects on hold. The lifecycle worker reads all registered projects from the database. Use `entities::listed_entities` to rebuild the list.
 - [2026-11-30] [Claude Kaira]: The daemon watches the workspace top level and registered project directories on Linux (one inotify watch per directory). macOS and Windows keep one recursive watch. The TUI watchers run only without the daemon and are unchanged.

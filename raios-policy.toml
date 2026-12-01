@@ -67,6 +67,13 @@ action = "allow"
 name = "factory_execute"
 action = "allow"
 
+# An agent can queue a handoff without a prompt. `raios run` asks the user before
+# it delivers the text on an interactive terminal. Without a terminal it delivers it.
+# Set "confirm" to refuse the tool.
+[[tools.rules]]
+name = "handover"
+action = "allow"
+
 # Deny or restrict high-risk tools
 [[tools.rules]]
 name = "run_build"

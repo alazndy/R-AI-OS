@@ -425,6 +425,15 @@ action = "deny"
     /// The README's policy examples, put together, must be a file the loader
     /// accepts: a rejected file denies everything.
     #[test]
+    fn the_shipped_rules_allow_the_mcp_handover_tool_but_not_the_daemon_command() {
+        let policy = PolicyConfig::built_in();
+
+        assert_eq!(policy.tool_action("handover"), &PolicyAction::Allow);
+        // The daemon command with the similar name also starts an agent.
+        assert_eq!(policy.tool_action("Handover"), &PolicyAction::Confirm);
+    }
+
+    #[test]
     fn readme_security_examples_form_a_loadable_policy() {
         let readme_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
         let content =
