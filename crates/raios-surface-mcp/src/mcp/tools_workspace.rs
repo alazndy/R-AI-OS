@@ -1,3 +1,4 @@
+use raios_runtime::control_plane::service::{dispatch_control_command, ControlActor};
 use serde_json::{json, Value};
 
 use super::McpServer;
@@ -166,30 +167,47 @@ impl McpServer {
     }
 
     pub(super) fn tool_handover(&self, args: &Value) -> Result<Value, String> {
-        let target = args["target"].as_str().unwrap_or("unknown");
-        let instruction = args["instruction"].as_str().unwrap_or("");
-        let context = args["context"].as_str().unwrap_or("(no context)");
-        let project_path = self.config.dev_ops_path.to_str().unwrap_or(".");
-        let msg = format!("{}\n\nContext: {}", instruction, context);
+        let text = |key: &str| args[key].as_str().map(str::trim).filter(|v| !v.is_empty());
+        let target = text("target").ok_or("missing target")?;
+        let instruction = text("instruction").ok_or("missing instruction")?;
+        let project = text("project").ok_or("missing project")?;
+        let from = text("from")
+            .map(str::to_string)
+            .or_else(|| std::env::var("RAIOS_AGENT_IDENTITY").ok())
+            .ok_or("missing from (or set RAIOS_AGENT_IDENTITY)")?;
+        let context = text("context").unwrap_or("(no context)");
 
-        let conn = raios_core::db::open_db().map_err(|e| e.to_string())?;
-        let ids = raios_core::db::create_handoff_workflow(
-            &conn,
-            raios_core::db::HandoffWorkflowInput {
-                project_path,
-                from_agent: "claude_kaira",
-                to_agent: target,
-                status: "SUCCESS",
-                msg: &msg,
-                diff_stat: None,
-                report: None,
-            },
-        )
-        .map_err(|e| e.to_string())?;
+        let mut conn = raios_core::db::open_db().map_err(|e| e.to_string())?;
+        // Exact match only: a partial name could deliver the work to another project.
+        let mut matches = raios_core::db::load_all_projects(&conn)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|p| {
+                p.name.eq_ignore_ascii_case(project)
+                    || std::path::Path::new(&p.path) == std::path::Path::new(project)
+            });
+        let (Some(found), None) = (matches.next(), matches.next()) else {
+            return Err(format!(
+                "project must be the exact name or path of one registered project: {project}"
+            ));
+        };
+
+        let nonce = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+        let command = raios_contracts::Command::CreateHandoff {
+            project_path: found.path.clone(),
+            from_agent: from,
+            to_agent: target.to_string(),
+            summary: format!("{instruction}\n\nContext: {context}"),
+            idempotency_key: format!("mcp-handover-{}-{nonce}", std::process::id()),
+        };
+        let result = dispatch_control_command(&mut conn, &ControlActor::local_session(), &command)
+            .map_err(|problem| problem.message)?
+            .unwrap_or_default();
 
         Ok(json!({ "content": [{ "type": "text", "text": format!(
-            "Handoff registered in control plane → {}.\nTask: {}\nInstruction: {}\nContext: {}",
-            target, ids.task_id, instruction, context
+            "Handoff queued for {target} in {}.\nTask: {}",
+            found.path,
+            result["task_id"].as_str().unwrap_or("unknown")
         ) }] }))
     }
 
@@ -754,5 +772,84 @@ mod portfolio_status_tests {
         assert!(text.contains(&"ş".repeat(14)), "{text}");
         // The full name is still reported untruncated in the structured rows.
         assert_eq!(result["projects"][0]["name"], name);
+    }
+}
+
+#[cfg(test)]
+mod handover_tests {
+    use serde_json::json;
+
+    fn register(name: &str) -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_string_lossy().to_string();
+        raios_core::db::open_db()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (name, path) VALUES (?1, ?2)",
+                rusqlite::params![name, path],
+            )
+            .unwrap();
+        (dir, path)
+    }
+
+    fn stored() -> Vec<raios_core::db::HandoffListRow> {
+        let conn = raios_core::db::open_db().unwrap();
+        raios_core::db::cp_list_handoffs(&conn, true, None, 10).unwrap()
+    }
+
+    #[test]
+    fn handover_is_stored_for_the_given_sender_target_and_project() {
+        let _db = raios_core::test_support::IsolatedDb::new();
+        let (_dir, path) = register("demo");
+        let server = super::McpServer::new_for_test();
+
+        for project in ["Demo", path.as_str()] {
+            server
+                .tool_handover(&json!({
+                    "from": "claude_kaira",
+                    "target": "codex_kaira",
+                    "project": project,
+                    "instruction": "finish the parser",
+                }))
+                .unwrap();
+
+            let row = &stored()[0];
+            assert_eq!(row.from_agent, "claude_kaira");
+            assert_eq!(row.to_agent, "codex_kaira");
+            assert_eq!(row.directory, path);
+            assert_eq!(row.project.as_deref(), Some("demo"));
+            assert!(row.message.contains("finish the parser"));
+        }
+    }
+
+    #[test]
+    fn handover_refuses_input_that_cannot_be_delivered_or_stored() {
+        let _db = raios_core::test_support::IsolatedDb::new();
+        let (_dir, _) = register("demo");
+        let server = super::McpServer::new_for_test();
+        let secret = format!("token ghp_{}", "a1B2".repeat(9));
+        let valid = json!({
+            "from": "claude_kaira",
+            "target": "codex_kaira",
+            "project": "demo",
+            "instruction": "finish the parser",
+        });
+
+        for (field, value) in [
+            ("target", "claude"),
+            ("from", "someone"),
+            ("project", "dem"),
+            ("project", ""),
+            ("instruction", " "),
+            ("context", secret.as_str()),
+        ] {
+            let mut args = valid.clone();
+            args[field] = json!(value);
+            assert!(
+                server.tool_handover(&args).is_err(),
+                "accepted {field}={value:?}"
+            );
+        }
+        assert!(stored().is_empty());
     }
 }
