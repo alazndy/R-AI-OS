@@ -444,18 +444,22 @@ pub async fn handle_client_connection(h: ClientHandle) {
                             let limit = 5;
                             if s.handover_count > limit {
                                 println!("[Daemon] Handover limit exceeded. Requesting human approval.");
-                                let msg = format!(
-                                    "{{\"event\":\"HumanApprovalRequired\",\"target\":\"{}\",\"instruction\":\"{}\",\"reason\":\"Handover limit ({}) exceeded\"}}\n",
-                                    target, instruction, limit
-                                );
-                                let _ = writer.write_all(msg.as_bytes()).await;
+                                let msg = serde_json::json!({
+                                    "event": "HumanApprovalRequired",
+                                    "target": target,
+                                    "instruction": instruction,
+                                    "reason": format!("Handover limit ({limit}) exceeded"),
+                                });
+                                let _ = writer.write_all(format!("{msg}\n").as_bytes()).await;
                             } else {
                                 println!("[Daemon] Auto-approving handover to {}. Count: {}", target, s.handover_count);
-                                let msg = format!(
-                                    "{{\"event\":\"HandoverApproved\",\"target\":\"{}\",\"instruction\":\"{}\",\"count\":{}}}\n",
-                                    target, instruction, s.handover_count
-                                );
-                                let _ = writer.write_all(msg.as_bytes()).await;
+                                let msg = serde_json::json!({
+                                    "event": "HandoverApproved",
+                                    "target": target,
+                                    "instruction": instruction,
+                                    "count": s.handover_count,
+                                });
+                                let _ = writer.write_all(format!("{msg}\n").as_bytes()).await;
                                 let proxy = proxy_for_client.clone();
                                 let target_str = target.to_string();
                                 let path_str = project_path.to_string();
@@ -1012,6 +1016,57 @@ mod dispatch_loop_tests {
         );
 
         drop(client);
+        let _ = server_task.await;
+    }
+
+    #[tokio::test]
+    async fn a_handover_reply_stays_valid_json_for_any_instruction_text() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let _home = IsolatedHome::new();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).await.unwrap();
+        let (socket, peer_addr) = listener.accept().await.unwrap();
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let handle = test_client_handle(socket, peer_addr, "test-token".into(), &tmp);
+        // Over the limit, so the daemon asks for approval and starts no agent.
+        handle.state.write().await.handover_count = 100;
+        let server_task = tokio::spawn(handle_client_connection(handle));
+
+        let (reader, mut writer) = client.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        writer.write_all(b"AUTH test-token\n").await.unwrap();
+        lines.next_line().await.unwrap().unwrap();
+
+        let instruction = "say \"done\"\nthen stop \\ now";
+        let cmd = serde_json::json!({
+            "command": "Handover",
+            "target": "codex_kaira",
+            "instruction": instruction,
+        });
+        writer
+            .write_all(format!("{cmd}\n").as_bytes())
+            .await
+            .unwrap();
+
+        let reply: serde_json::Value = loop {
+            let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
+                .await
+                .expect("no reply")
+                .unwrap()
+                .unwrap();
+            if line.contains("HumanApprovalRequired") {
+                break serde_json::from_str(&line).expect("reply is not valid JSON");
+            }
+        };
+        assert_eq!(reply["instruction"], instruction);
+        assert_eq!(reply["target"], "codex_kaira");
+
+        drop(writer);
+        drop(lines);
         let _ = server_task.await;
     }
 

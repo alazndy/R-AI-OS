@@ -6,6 +6,8 @@
 - **`auto_memory_capture` config key:** set it to `false` to stop the agent wrapper from extracting memory items on its own. The default stays on.
 - **Memory search finds `memory.md` again:** memory files are indexed before the file cap applies, and `raios memory` refreshes changed memory files on every search.
 - **Security updates:** `openssl` 0.10.82, `url` 2.5.9, and `rusqlite` 0.41 (bundled SQLite 3.54) fix RustSec advisories in both Cargo workspaces.
+- **Behaviour change — MCP `handover`:** the tool queues the handoff through the control plane, so it can reach the target agent. `target` takes the current agent identities, `project` is required and must name one registered project exactly, and `from` defaults to `RAIOS_AGENT_IDENTITY`. Secrets are refused. The handoff is recorded as `BLOCKER`. The shipped rules still mark the tool `confirm`, so it runs only when your policy allows it.
+- **Fix — daemon `Handover` reply:** quotes and line breaks in an instruction no longer produce invalid JSON.
 - **Behaviour change — security policy loading:** the policy is read only from the user config directory or `RAIOS_POLICY_PATH`, no longer from the working directory. Without a file the shipped rules apply (before: no rules); a file that cannot be used denies everything. Under the shipped rules, tools marked `confirm` are refused where nothing can ask. `GetLogs`, `CortexReindex`, `RequestFileChange`, `ApproveFileChange`, `ApproveDiff` and `RejectDiff` are now allowed.
 - **Memory search covers projects on hold:** `memory.md` files of `beklemede` and `waiting` projects are indexed again.
 - **README security examples:** the `[filesystem]` and `[egress]` examples now match the policy format. The old ones could not be loaded.
