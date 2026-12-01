@@ -176,12 +176,14 @@ pub fn check_fs_capability(
     workspace_root: &std::path::Path,
     resolved_target: &std::path::Path,
     blocked_paths: &[String],
+    allowed_paths: &[String],
 ) -> Result<(), String> {
     if caps.fs_read.is_empty() && caps.fs_write.is_empty() {
         return Err("tool has no declared filesystem capability".to_string());
     }
     SandboxGuard::new(workspace_root.to_path_buf())
         .with_blocked_paths(blocked_paths.to_vec())
+        .with_allowed_paths(allowed_paths.to_vec())
         .check(resolved_target)
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -282,7 +284,7 @@ mod tests {
     fn fs_capability_denies_tool_with_no_declared_access() {
         let tmp = TempDir::new().unwrap();
         let caps = ToolCapabilities::default();
-        let result = check_fs_capability(&caps, tmp.path(), tmp.path(), &[]);
+        let result = check_fs_capability(&caps, tmp.path(), tmp.path(), &[], &[]);
         assert!(result.is_err());
         assert!(result
             .unwrap_err()
@@ -296,7 +298,7 @@ mod tests {
             fs_read: vec!["*".into()],
             ..Default::default()
         };
-        assert!(check_fs_capability(&caps, tmp.path(), tmp.path(), &[]).is_ok());
+        assert!(check_fs_capability(&caps, tmp.path(), tmp.path(), &[], &[]).is_ok());
     }
 
     #[test]
@@ -307,7 +309,7 @@ mod tests {
         };
         let sensitive = std::path::Path::new("/home/user/.ssh");
         let blocked = vec!["/home/user/.ssh".to_string()];
-        let result = check_fs_capability(&caps, sensitive, sensitive, &blocked);
+        let result = check_fs_capability(&caps, sensitive, sensitive, &blocked, &[]);
         assert!(result.is_err());
     }
 
@@ -322,7 +324,7 @@ mod tests {
             fs_read: vec!["*".into()],
             ..Default::default()
         };
-        let result = check_fs_capability(&caps, workspace.path(), outside.path(), &[]);
+        let result = check_fs_capability(&caps, workspace.path(), outside.path(), &[], &[]);
         assert!(result.is_err());
     }
 
@@ -335,7 +337,7 @@ mod tests {
             fs_read: vec!["*".into()],
             ..Default::default()
         };
-        assert!(check_fs_capability(&caps, workspace.path(), &inside, &[]).is_ok());
+        assert!(check_fs_capability(&caps, workspace.path(), &inside, &[], &[]).is_ok());
     }
 
     /// Regression test for the blocklist bypass via `..`: the old
@@ -357,8 +359,25 @@ mod tests {
             ..Default::default()
         };
 
-        let result = check_fs_capability(&caps, workspace.path(), &traversal_target, &blocked);
+        let result = check_fs_capability(&caps, workspace.path(), &traversal_target, &blocked, &[]);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn fs_capability_refuses_a_target_outside_allowed_paths() {
+        let workspace = TempDir::new().unwrap();
+        let (inside, other) = (workspace.path().join("a"), workspace.path().join("b"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let caps = ToolCapabilities {
+            fs_read: vec!["*".into()],
+            ..Default::default()
+        };
+        let allowed = [inside.to_string_lossy().into_owned()];
+        let check = |target| check_fs_capability(&caps, workspace.path(), target, &[], &allowed);
+
+        assert!(check(&inside).is_ok());
+        assert!(check(&other).is_err());
     }
 
     #[test]

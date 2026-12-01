@@ -132,6 +132,7 @@ fn expand_home(path: &str) -> PathBuf {
 pub struct SandboxGuard {
     pub workspace: PathBuf,
     pub blocked_paths: Vec<PathBuf>,
+    pub allowed_paths: Vec<PathBuf>,
 }
 
 impl SandboxGuard {
@@ -139,6 +140,7 @@ impl SandboxGuard {
         Self {
             workspace,
             blocked_paths: vec![],
+            allowed_paths: vec![],
         }
     }
 
@@ -147,7 +149,15 @@ impl SandboxGuard {
         self
     }
 
-    /// Validates a target path: must be inside workspace AND not in a blocked path.
+    /// Narrows the workspace to these paths. An empty list does not narrow it.
+    /// An entry that is not absolute (after `~`) matches nothing.
+    pub fn with_allowed_paths(mut self, paths: Vec<String>) -> Self {
+        self.allowed_paths = paths.into_iter().map(|p| expand_home(&p)).collect();
+        self
+    }
+
+    /// Validates a target path: must be inside workspace AND not in a blocked path
+    /// AND, when allowed paths are set, inside one of them.
     ///
     /// Both checks run against the resolved (canonicalized-or-lexically-
     /// normalized) form of `target` — never the raw, unresolved string — so a
@@ -174,15 +184,26 @@ impl SandboxGuard {
             .canonicalize()
             .map_err(|e| anyhow!("Workspace path {:?} not accessible: {}", self.workspace, e))?;
 
-        if path_starts_with(&canonical_target, &canonical_workspace) {
-            Ok(canonical_target)
-        } else {
-            Err(anyhow!(
+        if !path_starts_with(&canonical_target, &canonical_workspace) {
+            return Err(anyhow!(
                 "Access Denied: {:?} is outside the allowed workspace {:?}",
                 target,
                 self.workspace
-            ))
+            ));
         }
+
+        // A relative entry would depend on the working directory of this process.
+        let listed = self.allowed_paths.iter().any(|allowed| {
+            allowed.is_absolute()
+                && path_starts_with(&canonical_target, &normalize_best_effort(allowed))
+        });
+        if !self.allowed_paths.is_empty() && !listed {
+            return Err(anyhow!(
+                "Access Denied: {:?} is not inside any of the allowed paths",
+                target
+            ));
+        }
+        Ok(canonical_target)
     }
 
     pub fn is_allowed(&self, target: &Path) -> bool {
@@ -301,6 +322,36 @@ mod tests {
 
         assert!(guard.is_allowed(&sibling_dir));
         assert!(!guard.is_allowed(&blocked_dir.join("id_rsa")));
+    }
+
+    #[test]
+    fn allowed_paths_narrow_the_workspace_and_never_widen_it() {
+        let (_tmp, ws) = setup();
+        let outside = TempDir::new().unwrap();
+        for dir in ["a/secret", "b"] {
+            std::fs::create_dir_all(ws.join(dir)).unwrap();
+        }
+        let entry = |p: &Path| p.to_string_lossy().into_owned();
+        let guard = SandboxGuard::new(ws.clone())
+            .with_blocked_paths(vec![entry(&ws.join("a/secret"))])
+            .with_allowed_paths(vec![entry(&ws.join("a")), entry(outside.path())]);
+
+        assert!(guard.is_allowed(&ws.join("a")));
+        assert!(guard.is_allowed(&ws.join("a/new.txt")));
+        assert!(!guard.is_allowed(&ws), "the parent of an allowed path");
+        assert!(!guard.is_allowed(&ws.join("b")));
+        assert!(!guard.is_allowed(&ws.join("a/../b")));
+        assert!(!guard.is_allowed(&ws.join("a/secret/key")), "blocked wins");
+        assert!(!guard.is_allowed(outside.path()), "outside the workspace");
+    }
+
+    #[test]
+    fn an_allowed_entry_that_is_not_absolute_allows_nothing() {
+        let (_tmp, ws) = setup();
+        for entry in ["", ".", "src", "~someone/x"] {
+            let guard = SandboxGuard::new(ws.clone()).with_allowed_paths(vec![entry.into()]);
+            assert!(!guard.is_allowed(&ws), "{entry:?}");
+        }
     }
 
     #[cfg(unix)]

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub struct FileChangeBoundary {
     pub workspace: PathBuf,
     pub blocked_paths: Vec<String>,
+    pub allowed_paths: Vec<String>,
     pub project_roots: Vec<PathBuf>,
     pub home: Option<PathBuf>,
 }
@@ -33,6 +34,7 @@ impl FileChangeBoundary {
         Self {
             workspace: workspace.to_path_buf(),
             blocked_paths,
+            allowed_paths: policy.filesystem.allowed_paths,
             project_roots,
             home: dirs::home_dir(),
         }
@@ -42,6 +44,7 @@ impl FileChangeBoundary {
     pub fn check(&self, target: &Path) -> Result<PathBuf, String> {
         let resolved = SandboxGuard::new(self.workspace.clone())
             .with_blocked_paths(self.blocked_paths.clone())
+            .with_allowed_paths(self.allowed_paths.clone())
             .check(target)
             .map_err(|e| e.to_string())?;
         // Git runs what `.git` holds (hooks, config), outside any agent sandbox.
@@ -101,6 +104,7 @@ mod tests {
                 .join("ws/app/secret")
                 .to_string_lossy()
                 .into_owned()],
+            allowed_paths: vec![],
             project_roots: vec![tmp.path().join("ws/app")],
             home: Some(tmp.path().join("home")),
         };
@@ -131,6 +135,22 @@ mod tests {
         ] {
             assert!(boundary.check(&tmp.path().join(path)).is_err(), "{path}");
         }
+    }
+
+    #[test]
+    fn allowed_paths_limit_file_changes() {
+        let (tmp, mut boundary) = setup();
+        std::fs::create_dir_all(tmp.path().join("ws/app/docs")).unwrap();
+        boundary.allowed_paths = vec![tmp
+            .path()
+            .join("ws/app/docs")
+            .to_string_lossy()
+            .into_owned()];
+
+        assert!(boundary
+            .check(&tmp.path().join("ws/app/docs/new.md"))
+            .is_ok());
+        assert!(boundary.check(&tmp.path().join("ws/app/new.txt")).is_err());
     }
 
     #[test]

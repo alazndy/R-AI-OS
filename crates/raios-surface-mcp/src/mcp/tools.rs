@@ -57,8 +57,9 @@ impl McpServer {
 
     /// The single filesystem gate. Every caller-supplied path a tool is about
     /// to use must pass through here (the resolvers below all do): it must be
-    /// inside the workspace root, outside `[filesystem] blocked_paths`, and
-    /// the active tool must declare a filesystem capability at all.
+    /// inside the workspace root, outside `[filesystem] blocked_paths`, inside
+    /// `allowed_paths` when that list is set, and the active tool must declare a
+    /// filesystem capability at all.
     ///
     /// Fails closed when called outside a tool dispatch.
     pub(super) fn authorize_path(&self, path: &std::path::Path) -> Result<(), String> {
@@ -70,6 +71,7 @@ impl McpServer {
             &self.config.dev_ops_path,
             path,
             &self.blocked_paths,
+            &self.allowed_paths,
         )
         .map_err(|e| format!("capability:{e}"))
     }
@@ -666,6 +668,20 @@ mod authorize_path_tests {
         server.blocked_paths = vec![secret.to_string_lossy().to_string()];
         server.active_caps = Some(fs_caps());
         assert!(server.authorize_path(&secret).is_err());
+    }
+
+    #[test]
+    fn authorize_path_honours_allowed_paths() {
+        let ws = tempfile::tempdir().unwrap();
+        let (inside, other) = (ws.path().join("a"), ws.path().join("b"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let mut server = server_in(ws.path());
+        server.allowed_paths = vec![inside.to_string_lossy().to_string()];
+        server.active_caps = Some(fs_caps());
+
+        assert!(server.authorize_path(&inside).is_ok());
+        assert!(server.authorize_path(&other).is_err());
     }
 
     #[test]

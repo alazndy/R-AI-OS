@@ -92,6 +92,8 @@ pub(super) struct McpServer {
     /// `[filesystem] blocked_paths`, enforced against every path-resolving
     /// tool's declared filesystem capability.
     blocked_paths: Vec<String>,
+    /// `[filesystem] allowed_paths`: when set, narrows those paths further.
+    allowed_paths: Vec<String>,
     /// Capability of the tool call currently being dispatched. Set by
     /// `handle_tools_call` and read by `authorize_path`, the single filesystem
     /// gate every path resolver goes through. `None` outside a dispatch, in
@@ -116,6 +118,10 @@ impl McpServer {
         let blocked_paths = policy
             .as_ref()
             .map(|p| p.filesystem.blocked_paths.clone())
+            .unwrap_or_default();
+        let allowed_paths = policy
+            .as_ref()
+            .map(|p| p.filesystem.allowed_paths.clone())
             .unwrap_or_default();
         let quarantine = QuarantineStore::from_policy(policy.and_then(|p| p.quarantine));
 
@@ -153,6 +159,7 @@ impl McpServer {
             umai,
             egress,
             blocked_paths,
+            allowed_paths,
             active_caps: None,
         }
     }
@@ -167,6 +174,7 @@ impl McpServer {
             umai: Umai::new(None),
             egress: EgressFilter::disabled(),
             blocked_paths: Vec::new(),
+            allowed_paths: Vec::new(),
             active_caps: None,
         }
     }
