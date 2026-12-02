@@ -4,7 +4,7 @@ use rusqlite::{params, Connection, ToSql};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::search::indexer::fs_mtimes;
+use crate::search::indexer::{check_scope, fs_mtimes, Batches, INDEX_BATCH_FILES};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocateMatch {
@@ -89,6 +89,7 @@ pub(crate) fn extract_required_literals(pattern: &str) -> Option<Vec<String>> {
 
 pub(crate) fn ensure_index(root: &Path, db_path: &Path, force: bool) -> Result<PathBuf> {
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    check_scope(&root)?;
     let conn = open_trigram_db(db_path)?;
     let fs = fs_mtimes(&root);
     let mut cached = load_cached_trigram_files(&conn);
@@ -106,9 +107,9 @@ pub(crate) fn ensure_index(root: &Path, db_path: &Path, force: bool) -> Result<P
         }
     }
 
-    let tx = conn.unchecked_transaction()?;
+    let mut batches = Batches::begin(&conn, INDEX_BATCH_FILES)?;
     for id in &stale_ids {
-        let _ = tx.execute("DELETE FROM trigram_files WHERE id = ?1", params![id]);
+        let _ = conn.execute("DELETE FROM trigram_files WHERE id = ?1", params![id]);
     }
 
     for (path_str, &fs_mtime) in &fs {
@@ -122,20 +123,21 @@ pub(crate) fn ensure_index(root: &Path, db_path: &Path, force: bool) -> Result<P
         };
 
         let trigrams = trigrams_of(&content);
-        let _ = tx.execute(
+        let _ = conn.execute(
             "INSERT OR REPLACE INTO trigram_files (path, mtime_secs) VALUES (?1, ?2)",
             params![path_str, fs_mtime as i64],
         );
-        let file_id = tx.last_insert_rowid();
+        let file_id = conn.last_insert_rowid();
         for trigram in trigrams {
-            let _ = tx.execute(
+            let _ = conn.execute(
                 "INSERT OR IGNORE INTO trigram_postings (trigram, file_id) VALUES (?1, ?2)",
                 params![trigram, file_id],
             );
         }
+        batches.file_done()?;
     }
 
-    tx.commit()?;
+    batches.finish()?;
     Ok(root)
 }
 
