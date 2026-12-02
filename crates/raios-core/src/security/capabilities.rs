@@ -87,6 +87,11 @@ pub const ALL_TOOLS: &[&str] = &[
     "list_evolution_candidates",
     "promote_evolution_candidate",
     "get_agent_stats",
+    "steer_agent",
+    "agent_doctor",
+    "locate_search",
+    "factory_overview",
+    "factory_execute",
 ];
 
 /// Built-in capability defaults for R-AI-OS's own MCP tools. A TOML
