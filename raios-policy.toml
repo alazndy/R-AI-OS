@@ -124,10 +124,6 @@ name = "GetState"
 action = "allow"
 
 [[tools.rules]]
-name = "GetPendingDiffs"
-action = "allow"
-
-[[tools.rules]]
 name = "GetJob"
 action = "allow"
 
@@ -184,14 +180,6 @@ action = "allow"
 
 [[tools.rules]]
 name = "ApproveFileChange"
-action = "allow"
-
-[[tools.rules]]
-name = "ApproveDiff"
-action = "allow"
-
-[[tools.rules]]
-name = "RejectDiff"
 action = "allow"
 
 [[tools.rules]]

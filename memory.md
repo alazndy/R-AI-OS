@@ -69,6 +69,7 @@
 - An uncommitted `RAIOS_TRACE_DB` debug hook in `raios-core/src/db/mod.rs` (appends the calling thread's name to a file on every `db_path()`) sits in the dev working tree; it looks like leftover test-isolation tracing and should not ship.
 
 ## Change Log & Agent Trail
+- [2026-12-03] [Claude Kaira]: Removed the pending diff queue (user decision 26 A): no code ever filled it. File change approval is `RequestFileChange` / `ApproveFileChange`. `/api/approve` now serves swarm tasks only.
 - [2026-12-02] [Claude Kaira]: MCP `update_state` needs an exact registered `project` and checks `FileChangeBoundary`. `safe_io::safe_write` sends to a running daemon, so a test must never call it. It also prints to stdout, which an MCP stdio server must not do (not fixed). A spawned child holds a copy of a flock descriptor until exec: unlock in `Drop`.
 - [2026-12-02] [Claude Kaira]: `raios locate` run in the home directory held the `workspace.db` write lock for hours (11 GB WAL, "database is locked" for the daemon and `raios run`). Trigram and BM25 builds now commit every 200 files (`search::indexer::Batches`) and refuse a scope that covers the home directory (`check_scope`). Cortex indexing is not covered yet.
 - [2026-12-01] [Claude Kaira]: `filesystem.allowed_paths` narrows `SandboxGuard`; it never widens the workspace root. `enforce_sandbox` stays display-only, so `false` cannot turn the checks off.

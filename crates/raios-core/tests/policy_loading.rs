@@ -99,8 +99,6 @@ fn without_a_file_the_built_in_rules_apply() {
         "CortexReindex",
         "RequestFileChange",
         "ApproveFileChange",
-        "ApproveDiff",
-        "RejectDiff",
     ] {
         assert_eq!(policy.tool_action(tool), &PolicyAction::Allow, "{tool}");
     }

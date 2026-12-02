@@ -204,7 +204,7 @@ All three protocols share one event bus and one security kernel:
 | `GET` | `/api/plans` | Plans from `docs/superpowers/plans/*.md` with checkbox progress |
 | `GET` | `/api/git-status?path=<dir>` | Git branch + dirty/staged/modified/untracked for a workspace |
 | `GET` | `/api/swarm` | Active (non-terminal) swarm tasks |
-| `POST` | `/api/approve` | Approve a swarm task (merge branch) or pending diff (write file). Local session only |
+| `POST` | `/api/approve` | Approve a swarm task (merge branch). Local session only |
 | `GET` | `/api/stream` | WebSocket — real-time kernel event stream |
 
 A remote API key proves identity but cannot change anything: approval, steering and control-plane commands are refused, and `/a2a` accepts only `tasks/get` and `tasks/list`.
@@ -359,8 +359,7 @@ vscode-extension/
 │       ├── SidebarProvider.ts    # Main WebviewView control panel
 │       ├── StatusBarProvider.ts  # Live daemon indicator
 │       ├── DiagnosticProvider.ts # File-save security scan
-│       ├── RefactorProvider.ts   # Refactor surface analysis
-│       └── DiffInboxProvider.ts  # Pending diff approvals
+│       └── RefactorProvider.ts   # Refactor surface analysis
 ```
 
 ### Control Panel Cards

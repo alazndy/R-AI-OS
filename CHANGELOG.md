@@ -18,6 +18,7 @@
 - **Behaviour change — MCP `update_state`:** `project` is required (exact name or path of a registered project). The entry goes to that project's `memory.md`, not to the first one found. A file that cannot be read is no longer replaced.
 - **Fix — memory search results:** a result line shows the heading and the first text line. New or changed files no longer produce heading-only chunks.
 - **Fix — ANKA lock:** the lock is released at once, also while another process is being started.
+- **Removed — pending diff queue:** nothing ever filled it. The daemon commands `GetPendingDiffs`, `ApproveDiff` and `RejectDiff`, the diff part of `POST /api/approve`, and the VS Code Diff Inbox are gone. Approving file changes (`RequestFileChange` / `ApproveFileChange`) is unchanged.
 - **Behaviour change — file change approval:** `ApproveFileChange` needs a boolean `approved`. Without it the daemon answers `FileChangeError` and the request stays pending. `RequestFileChange` now answers with the new request, not an older one for the same path.
 - **Behaviour change — remote HTTP access:** `/api/approve` and A2A methods other than `tasks/get` and `tasks/list` answer 403 for a remote API key. A pending diff stays in the queue when it cannot be applied.
 - **Behaviour change — where approved changes are written:** only inside registered projects, and never into the R-AI-OS config directory, the active policy file or `.git`. Dangling symlinks are refused by all path checks.

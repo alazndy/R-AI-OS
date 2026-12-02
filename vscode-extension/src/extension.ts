@@ -2,7 +2,6 @@ import * as vscode from "vscode";
 import { DaemonClient } from "./ipc/DaemonClient";
 import { StatusBarProvider } from "./providers/StatusBarProvider";
 import { CommandBridge } from "./commands/CommandBridge";
-import { DiffInboxProvider } from "./providers/DiffInboxProvider";
 import { DiagnosticProvider } from "./providers/DiagnosticProvider";
 import { SecurityDecorationProvider } from "./providers/SecurityDecorationProvider";
 import { RefactorDecorationProvider } from "./providers/RefactorDecorationProvider";
@@ -76,8 +75,6 @@ export function activate(context: vscode.ExtensionContext): void {
   diagnostics.activate(context);
   refactorProvider.activate(context);
 
-  const diffInbox = new DiffInboxProvider(client);
-  diffInbox.activate(context);
   const jumpToCode = new JumpToCode(client);
   jumpToCode.activate();
   client.connect();

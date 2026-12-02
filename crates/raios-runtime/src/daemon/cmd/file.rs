@@ -16,13 +16,6 @@ fn approval_workflow_ids(
     })
 }
 
-fn decode_base64(s: &str) -> anyhow::Result<Vec<u8>> {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD
-        .decode(s)
-        .map_err(Into::into)
-}
-
 pub async fn handle_request_file_change<W: AsyncWriteExt + Unpin>(
     v: &serde_json::Value,
     state: &SharedState,
@@ -193,98 +186,6 @@ pub async fn handle_human_approval<W: AsyncWriteExt + Unpin>(
     }
 }
 
-pub async fn handle_get_pending_diffs<W: AsyncWriteExt + Unpin>(
-    state: &SharedState,
-    writer: &mut W,
-) {
-    let s = state.read().await;
-    let diffs: Vec<&crate::daemon::state::PendingDiff> = s.pending_diffs.iter().collect();
-    let response = serde_json::json!({ "event": "PendingDiffs", "diffs": diffs });
-    let _ = writer.write_all(format!("{}\n", response).as_bytes()).await;
-}
-
-/// Returns `CmdResult::Disconnect` when a path-traversal violation is detected.
-pub async fn handle_approve_diff<W: AsyncWriteExt + Unpin>(
-    v: &serde_json::Value,
-    state: &SharedState,
-    writer: &mut W,
-) -> super::CmdResult {
-    let diff_id = v["id"].as_str().unwrap_or("").to_string();
-    let s = state.read().await;
-    if let Some(diff) = s.pending_diffs.iter().find(|d| d.id == diff_id).cloned() {
-        drop(s);
-        match decode_base64(&diff.proposed) {
-            Ok(content) => {
-                let file_path = std::path::Path::new(&diff.file_path);
-                let config = Config::load()
-                    .unwrap_or_else(|| Config::from_detect_result(Config::auto_detect()));
-                let target =
-                    match FileChangeBoundary::current(&config.dev_ops_path).check(file_path) {
-                        Ok(target) => target,
-                        Err(error) => {
-                            let r = serde_json::json!({
-                                "event": "DiffError",
-                                "id": diff_id,
-                                "error": error
-                            });
-                            let _ = writer.write_all(format!("{}\n", r).as_bytes()).await;
-                            return super::CmdResult::Disconnect;
-                        }
-                    };
-                match std::fs::write(&target, &content) {
-                    Ok(_) => {
-                        state
-                            .write()
-                            .await
-                            .pending_diffs
-                            .retain(|d| d.id != diff_id);
-                        let r = serde_json::json!({ "event": "DiffApproved", "id": diff_id });
-                        let _ = writer.write_all(format!("{}\n", r).as_bytes()).await;
-                    }
-                    Err(e) => {
-                        let r = serde_json::json!({
-                            "event": "DiffError",
-                            "id": diff_id,
-                            "error": format!("write failed: {e}")
-                        });
-                        let _ = writer.write_all(format!("{}\n", r).as_bytes()).await;
-                    }
-                }
-            }
-            Err(e) => {
-                let r = serde_json::json!({
-                    "event": "DiffError",
-                    "id": diff_id,
-                    "error": format!("base64 decode failed: {e}")
-                });
-                let _ = writer.write_all(format!("{}\n", r).as_bytes()).await;
-            }
-        }
-    } else {
-        drop(s);
-        let r = serde_json::json!({
-            "event": "DiffError",
-            "id": diff_id,
-            "error": format!("diff {} not found", diff_id)
-        });
-        let _ = writer.write_all(format!("{}\n", r).as_bytes()).await;
-    }
-    super::CmdResult::Ok
-}
-
-pub async fn handle_reject_diff<W: AsyncWriteExt + Unpin>(
-    v: &serde_json::Value,
-    state: &SharedState,
-    writer: &mut W,
-) {
-    let diff_id = v["id"].as_str().unwrap_or("").to_string();
-    let mut s = state.write().await;
-    s.pending_diffs.retain(|d| d.id != diff_id);
-    drop(s);
-    let r = serde_json::json!({ "event": "DiffRejected", "id": diff_id });
-    let _ = writer.write_all(format!("{}\n", r).as_bytes()).await;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,30 +230,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_diff_that_cannot_be_applied_stays_pending() {
-        let state = DaemonState::new();
-        state
-            .write()
-            .await
-            .pending_diffs
-            .push_back(crate::daemon::state::PendingDiff {
-                id: "diff-1".into(),
-                project: "p".into(),
-                file_path: "unused".into(),
-                original: String::new(),
-                proposed: "not base64!".into(),
-                agent: "agent".into(),
-                description: String::new(),
-                created_at: String::new(),
-            });
-        let mut answer = Vec::new();
-
-        handle_approve_diff(&serde_json::json!({"id": "diff-1"}), &state, &mut answer).await;
-
-        assert_eq!(state.read().await.pending_diffs.len(), 1);
-    }
-
-    #[tokio::test]
     async fn a_request_is_answered_with_its_own_change_not_an_older_one() {
         let db = IsolatedDb::new();
         let sessions = crate::session::SessionStore::new(db.dir().join("sessions.db"));
@@ -393,28 +270,6 @@ mod tests {
             handle_approve_file_change(&request, &state, &mut Vec::new()).await;
         }
         assert!(inside.exists());
-        assert!(!outside.exists());
-
-        state
-            .write()
-            .await
-            .pending_diffs
-            .push_back(crate::daemon::state::PendingDiff {
-                id: "diff-1".into(),
-                project: "p".into(),
-                file_path: outside.to_string_lossy().into_owned(),
-                original: String::new(),
-                proposed: "bmV3".into(),
-                agent: "agent".into(),
-                description: String::new(),
-                created_at: String::new(),
-            });
-        handle_approve_diff(
-            &serde_json::json!({"id": "diff-1"}),
-            &state,
-            &mut Vec::new(),
-        )
-        .await;
         assert!(!outside.exists());
     }
 }
