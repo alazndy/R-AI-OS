@@ -12,6 +12,7 @@
 - **Memory search covers projects on hold:** `memory.md` files of `beklemede` and `waiting` projects are indexed again.
 - **README security examples:** the `[filesystem]` and `[egress]` examples now match the policy format. The old ones could not be loaded.
 - **Behaviour change — `filesystem.allowed_paths`:** the list now works. When it has entries, MCP path arguments, the default MCP search scope and approved file changes must be inside one of them, besides the old checks. Entries that are not absolute match nothing. An empty list (the shipped default) changes nothing.
+- **Fix — `raios policy caps`:** the list now includes `steer_agent`, `agent_doctor`, `locate_search`, `factory_overview` and `factory_execute`. A test keeps it equal to the MCP tool list.
 - **Behaviour change — file change approval:** `ApproveFileChange` needs a boolean `approved`. Without it the daemon answers `FileChangeError` and the request stays pending. `RequestFileChange` now answers with the new request, not an older one for the same path.
 - **Behaviour change — remote HTTP access:** `/api/approve` and A2A methods other than `tasks/get` and `tasks/list` answer 403 for a remote API key. A pending diff stays in the queue when it cannot be applied.
 - **Behaviour change — where approved changes are written:** only inside registered projects, and never into the R-AI-OS config directory, the active policy file or `.git`. Dangling symlinks are refused by all path checks.

@@ -729,3 +729,24 @@ mod authorize_path_tests {
         assert!(server.active_caps.is_none());
     }
 }
+
+#[cfg(test)]
+mod tool_list_tests {
+    /// `raios policy caps` walks `ALL_TOOLS`; a tool missing there is missing on screen.
+    #[test]
+    fn the_capability_listing_names_every_mcp_tool() {
+        let server = super::McpServer::new_for_test();
+        let listed = server.handle_tools_list().unwrap();
+        let mut served: Vec<&str> = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        served.sort_unstable();
+        let mut known = raios_core::security::capabilities::ALL_TOOLS.to_vec();
+        known.sort_unstable();
+
+        assert_eq!(served, known);
+    }
+}
