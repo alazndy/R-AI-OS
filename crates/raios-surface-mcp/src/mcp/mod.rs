@@ -189,7 +189,8 @@ impl McpServer {
                 "git_commit","ask_architect","get_validation_errors","session_note",
                 "create_swarm_task","list_swarm_tasks","approve_swarm_task",
                 "route_capability","list_evolution_candidates","promote_evolution_candidate",
-                "get_agent_stats","factory_overview","factory_execute"
+                "get_agent_stats","factory_overview","factory_execute","steer_agent","agent_doctor",
+                "locate_search"
             ]
         })
     }
@@ -310,6 +311,26 @@ mod tests {
         assert_eq!(value["error"]["code"], -32601);
         assert_eq!(value["error"]["message"], "method_not_found:frobnicate");
         assert!(value.get("result").is_none());
+    }
+
+    #[test]
+    fn the_pinned_manifest_names_exactly_the_advertised_tools() {
+        let names = |value: &serde_json::Value, key: Option<&str>| {
+            let mut out: Vec<String> = value["tools"]
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .map(|t| key.map_or(t, |k| &t[k]).as_str().expect("name").to_string())
+                .collect();
+            out.sort_unstable();
+            out
+        };
+        let advertised = McpServer::new_for_test().handle_tools_list().unwrap();
+
+        assert_eq!(
+            names(&McpServer::static_tools_manifest(), None),
+            names(&advertised, Some("name"))
+        );
     }
 
     #[test]

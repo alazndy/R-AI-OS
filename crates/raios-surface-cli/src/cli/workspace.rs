@@ -171,12 +171,7 @@ fn cmd_memory_search(query: &str, top: usize, dev_ops: &Path, json: bool) {
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let snippet = r
-                .text
-                .trim()
-                .lines()
-                .next()
-                .unwrap_or("")
+            let snippet = raios_runtime::cortex::chunker::snippet(&r.text)
                 .chars()
                 .take(120)
                 .collect::<String>();
