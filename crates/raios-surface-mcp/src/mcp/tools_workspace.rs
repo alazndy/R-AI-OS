@@ -907,7 +907,8 @@ mod update_state_tests {
     #[test]
     fn update_state_writes_only_into_the_named_registered_project() {
         let _db = IsolatedDb::new();
-        let tmp = tempfile::tempdir().unwrap();
+        // On Windows the temp dir is under home, where a dot-named root grants nothing.
+        let tmp = tempfile::Builder::new().prefix("raios").tempdir().unwrap();
         let conn = raios_core::db::open_db().unwrap();
         for name in ["alpha", "beta"] {
             let root = tmp.path().join(name);
@@ -928,8 +929,8 @@ mod update_state_tests {
         assert!(server.memory_file(&args("alph")).is_err());
         let (path, existing) = server.memory_file(&args("beta")).unwrap();
         assert_eq!(
-            path,
-            tmp.path().canonicalize().unwrap().join("beta/memory.md")
+            path.canonicalize().unwrap(),
+            tmp.path().join("beta/memory.md").canonicalize().unwrap()
         );
         assert_eq!(existing, "# beta\n");
 
