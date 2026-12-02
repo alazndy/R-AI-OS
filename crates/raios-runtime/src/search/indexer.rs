@@ -574,7 +574,9 @@ mod tests {
         let other = tmp.path().join("srv");
         std::fs::create_dir_all(&other).unwrap();
 
-        for wide in [home.as_path(), tmp.path(), Path::new("/")] {
+        // On Windows "/" has no drive, so take the real filesystem root of the temp path.
+        let fs_root = tmp.path().ancestors().last().unwrap();
+        for wide in [home.as_path(), tmp.path(), fs_root] {
             assert!(check_scope_against(wide, Some(&home)).is_err(), "{wide:?}");
         }
         for fine in [
