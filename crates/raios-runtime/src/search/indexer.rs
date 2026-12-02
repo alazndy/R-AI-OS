@@ -229,6 +229,7 @@ impl ProjectIndex {
 
     pub fn load_or_build(root: &Path, db_path: &Path, force: bool) -> Result<Self> {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        check_scope(&root)?;
         let conn = open_bm25_db(db_path)?;
         let normalized = super::bm25_storage::normalized_storage(&conn)?;
         let fs = fs_mtimes(&root);
@@ -259,16 +260,16 @@ impl ProjectIndex {
             }
         }
 
-        let tx = conn.unchecked_transaction()?;
+        let mut batches = Batches::begin(&conn, INDEX_BATCH_FILES)?;
         for id in &stale_ids {
-            tx.execute("DELETE FROM bm25_files WHERE id = ?1", params![id])?;
+            conn.execute("DELETE FROM bm25_files WHERE id = ?1", params![id])?;
         }
         // Drop the token index before a bulk insert of potentially millions of
         // postings rows — otherwise every single INSERT pays for an incremental
         // B-tree update. Rebuilt in one shot after the loop, before commit.
         // (idx_bm25_postings_file is kept: the DELETE above cascades through it
         // and needs it to stay fast.)
-        tx.execute("DROP INDEX IF EXISTS idx_bm25_token", [])?;
+        conn.execute("DROP INDEX IF EXISTS idx_bm25_token", [])?;
 
         let mut id_to_slot: HashMap<i64, usize> = HashMap::new();
         for (path, (file_id, _, doc_len)) in &cached {
@@ -281,7 +282,7 @@ impl ProjectIndex {
             }
         }
         {
-            let mut stmt = tx.prepare("SELECT p.token,p.line_no,CASE WHEN p.snippet!='' THEN p.snippet ELSE l.snippet END FROM bm25_postings p LEFT JOIN bm25_lines l ON l.file_id=p.file_id AND l.line_no=p.line_no WHERE p.file_id=?1 ORDER BY p.rowid")?;
+            let mut stmt = conn.prepare("SELECT p.token,p.line_no,CASE WHEN p.snippet!='' THEN p.snippet ELSE l.snippet END FROM bm25_postings p LEFT JOIN bm25_lines l ON l.file_id=p.file_id AND l.line_no=p.line_no WHERE p.file_id=?1 ORDER BY p.rowid")?;
             for (&file_id, &slot) in &id_to_slot {
                 let rows = stmt.query_map([file_id], |row| {
                     Ok((
@@ -304,14 +305,14 @@ impl ProjectIndex {
             // Prepared once and reused for every row instead of re-parsing the
             // SQL text on every call — the previous per-row tx.execute() calls
             // were the dominant cost across millions of postings rows.
-            let mut insert_file_stmt = tx.prepare(
+            let mut insert_file_stmt = conn.prepare(
                 "INSERT OR REPLACE INTO bm25_files (path, mtime_secs, doc_length) VALUES (?1,?2,?3)",
             )?;
-            let mut insert_posting_stmt = tx.prepare(
+            let mut insert_posting_stmt = conn.prepare(
                 "INSERT INTO bm25_postings (token, file_id, line_no, snippet) VALUES (?1,?2,?3,?4)",
             )?;
             let mut insert_line_stmt =
-                tx.prepare("INSERT INTO bm25_lines (file_id,line_no,snippet) VALUES (?1,?2,?3)")?;
+                conn.prepare("INSERT INTO bm25_lines (file_id,line_no,snippet) VALUES (?1,?2,?3)")?;
 
             for (path_str, &fs_mtime) in &fs {
                 if warm_paths.contains(path_str) {
@@ -323,7 +324,7 @@ impl ProjectIndex {
                     let doc_len = idx.doc_lengths.last().copied().unwrap_or(1);
 
                     insert_file_stmt.execute(params![path_str, fs_mtime as i64, doc_len as i64])?;
-                    let file_id = tx.last_insert_rowid();
+                    let file_id = conn.last_insert_rowid();
                     let mut stored_lines = std::collections::HashSet::new();
                     for (token, line_no, snippet) in &postings {
                         if normalized && stored_lines.insert(*line_no) {
@@ -336,14 +337,15 @@ impl ProjectIndex {
                             if normalized { "" } else { snippet.as_str() }
                         ])?;
                     }
+                    batches.file_done()?;
                 }
             }
         }
-        tx.execute(
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_bm25_token ON bm25_postings(token)",
             [],
         )?;
-        tx.commit()?;
+        batches.finish()?;
 
         Ok(idx)
     }
@@ -401,6 +403,60 @@ fn open_bm25_db(db_path: &Path) -> anyhow::Result<Connection> {
     // keep legacy writes until the owner's explicit, coordinated conversion.
     conn.execute("INSERT OR IGNORE INTO bm25_storage_meta(key,value) SELECT 'snippet_format','lines_v1' WHERE NOT EXISTS(SELECT 1 FROM bm25_files) AND NOT EXISTS(SELECT 1 FROM bm25_postings)",[])?;
     Ok(conn)
+}
+
+/// Files indexed per commit. One commit for a whole build keeps the shared
+/// database write-locked for as long as the build runs.
+pub(crate) const INDEX_BATCH_FILES: usize = 200;
+
+/// Commits a long index build in small steps so other writers get a turn.
+/// A build that stops half way leaves whole files only; the next run adds the rest.
+pub(crate) struct Batches<'a> {
+    conn: &'a Connection,
+    limit: usize,
+    pending: usize,
+}
+
+impl<'a> Batches<'a> {
+    pub(crate) fn begin(conn: &'a Connection, limit: usize) -> Result<Self> {
+        conn.execute_batch("BEGIN")?;
+        Ok(Self {
+            conn,
+            limit,
+            pending: 0,
+        })
+    }
+
+    pub(crate) fn file_done(&mut self) -> Result<()> {
+        self.pending += 1;
+        if self.pending >= self.limit {
+            self.conn.execute_batch("COMMIT; BEGIN")?;
+            self.pending = 0;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Result<()> {
+        self.conn.execute_batch("COMMIT")?;
+        Ok(())
+    }
+}
+
+/// An index of the whole home directory (or above) is millions of rows.
+/// `home` is passed in so the rule can be tested.
+pub(crate) fn check_scope_against(root: &Path, home: Option<&Path>) -> Result<()> {
+    match home {
+        Some(home) if home.starts_with(root) => Err(anyhow::anyhow!(
+            "{} covers the home directory; pass a project directory instead",
+            root.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn check_scope(root: &Path) -> Result<()> {
+    let home = dirs::home_dir().and_then(|h| h.canonicalize().ok());
+    check_scope_against(root, home.as_deref())
 }
 
 /// Nested checkouts have their own explicit search scopes. Parent scans must
@@ -481,6 +537,54 @@ mod tests {
         )
         .unwrap();
         ws
+    }
+
+    #[test]
+    fn a_batched_build_lets_other_connections_see_each_batch_before_it_ends() {
+        let tmp = TempDir::new().unwrap();
+        let db = tmp.path().join("b.db");
+        let writer = Connection::open(&db).unwrap();
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(x INTEGER)")
+            .unwrap();
+        let reader = Connection::open(&db).unwrap();
+        let seen = || -> i64 {
+            reader
+                .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+                .unwrap()
+        };
+
+        let mut batches = Batches::begin(&writer, 3).unwrap();
+        for i in 1..=7 {
+            writer.execute("INSERT INTO t VALUES (?1)", [i]).unwrap();
+            batches.file_done().unwrap();
+            // Rows are visible once their batch is full: 3 after file 3, 6 after file 6.
+            assert_eq!(seen(), (i / 3) * 3, "after file {i}");
+        }
+        batches.finish().unwrap();
+        assert_eq!(seen(), 7);
+    }
+
+    #[test]
+    fn a_build_never_covers_the_home_directory_or_above() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let project = home.join("Projects/app");
+        std::fs::create_dir_all(&project).unwrap();
+        let other = tmp.path().join("srv");
+        std::fs::create_dir_all(&other).unwrap();
+
+        for wide in [home.as_path(), tmp.path(), Path::new("/")] {
+            assert!(check_scope_against(wide, Some(&home)).is_err(), "{wide:?}");
+        }
+        for fine in [
+            project.as_path(),
+            home.join("Projects").as_path(),
+            other.as_path(),
+        ] {
+            assert!(check_scope_against(fine, Some(&home)).is_ok(), "{fine:?}");
+        }
+        assert!(check_scope_against(tmp.path(), None).is_ok());
     }
 
     #[test]
