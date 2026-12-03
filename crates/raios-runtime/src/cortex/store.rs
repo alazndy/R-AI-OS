@@ -1,8 +1,9 @@
 use super::embedder::{Embedding, EMBEDDING_DIM};
 use instant_distance::{Builder, HnswMap, Point, Search};
 use rusqlite::{params, Connection};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 // ─── DB helpers ───────────────────────────────────────────────────────────────
 
@@ -73,7 +74,9 @@ pub struct VectorEngine {
     metas: Vec<ChunkMeta>,
     embeddings: Vec<Embedding>,
     indexed_files: HashMap<String, u64>,
-    hnsw: Option<HnswMap<EmbPoint, usize>>,
+    /// Built by the first `query` after a change: building takes seconds, and
+    /// indexing many files or searching with `query_where` never needs it.
+    hnsw: OnceLock<Option<HnswMap<EmbPoint, usize>>>,
     dirty: bool,
 }
 
@@ -133,16 +136,14 @@ impl VectorEngine {
                 });
         }
 
-        let mut engine = Self {
+        Self {
             db_path,
             metas,
             embeddings,
             indexed_files,
-            hnsw: None,
+            hnsw: OnceLock::new(),
             dirty: false,
-        };
-        engine.rebuild_hnsw();
-        engine
+        }
     }
 
     fn empty(db_path: PathBuf) -> Self {
@@ -151,7 +152,7 @@ impl VectorEngine {
             metas: Vec::new(),
             embeddings: Vec::new(),
             indexed_files: HashMap::new(),
-            hnsw: None,
+            hnsw: OnceLock::new(),
             dirty: false,
         }
     }
@@ -164,6 +165,19 @@ impl VectorEngine {
     /// Returns true if the file (by mtime) is already indexed and up-to-date.
     pub fn is_indexed(&self, file_path: &str, mtime_secs: u64) -> bool {
         self.indexed_files.get(file_path).copied() == Some(mtime_secs)
+    }
+
+    /// Returns true if the stored chunks of a file are exactly these (line, text) pairs.
+    pub fn holds<'a>(
+        &'a self,
+        file_path: &str,
+        chunks: impl Iterator<Item = (usize, &'a str)>,
+    ) -> bool {
+        self.metas
+            .iter()
+            .filter(|m| m.path == file_path)
+            .map(|m| (m.start_line, m.text.as_str()))
+            .eq(chunks)
     }
 
     /// Upsert all chunks for a file (removes old entries, appends new ones).
@@ -268,20 +282,23 @@ impl VectorEngine {
         }
     }
 
-    /// Rebuild the HNSW in-memory index from current embeddings.
+    /// Drop the HNSW index; the next `query` builds it from the current embeddings.
     pub fn rebuild_hnsw(&mut self) {
+        self.hnsw = OnceLock::new();
+    }
+
+    fn build_hnsw(&self) -> Option<HnswMap<EmbPoint, usize>> {
         if self.embeddings.is_empty() {
-            self.hnsw = None;
-            return;
+            return None;
         }
         let points: Vec<EmbPoint> = self.embeddings.iter().map(|e| EmbPoint(*e)).collect();
         let values: Vec<usize> = (0..points.len()).collect();
-        self.hnsw = Some(Builder::default().build(points, values));
+        Some(Builder::default().build(points, values))
     }
 
     /// Query for semantically similar chunks (top-K by cosine similarity).
     pub fn query(&self, query_emb: &Embedding, top_k: usize) -> Vec<VectorResult> {
-        let Some(ref hnsw) = self.hnsw else {
+        let Some(hnsw) = self.hnsw.get_or_init(|| self.build_hnsw()) else {
             return vec![];
         };
 
@@ -312,6 +329,43 @@ impl VectorEngine {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         results
+    }
+
+    /// Top-K among the chunks whose path passes `keep`, each text once.
+    /// An exact scan: filtering HNSW results afterwards loses matches whenever
+    /// other files outrank the wanted ones.
+    pub fn query_where(
+        &self,
+        query_emb: &Embedding,
+        top_k: usize,
+        keep: impl Fn(&str) -> bool,
+    ) -> Vec<VectorResult> {
+        let query = EmbPoint(*query_emb);
+        let mut scored: Vec<(f32, &ChunkMeta)> = self
+            .metas
+            .iter()
+            .zip(&self.embeddings)
+            .filter(|(meta, _)| keep(&meta.path))
+            .map(|(meta, emb)| {
+                let score = (1.0 - query.distance(&EmbPoint(*emb))).clamp(0.0, 1.0);
+                (score, meta)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+        // Worktree copies of one memory file would otherwise fill the results.
+        let mut seen = HashSet::new();
+        scored
+            .into_iter()
+            .filter(|(_, meta)| seen.insert(meta.text.as_str()))
+            .take(top_k)
+            .map(|(score, meta)| VectorResult {
+                path: meta.path.clone(),
+                start_line: meta.start_line,
+                text: meta.text.clone(),
+                score,
+            })
+            .collect()
     }
 
     pub fn chunk_count(&self) -> usize {
@@ -458,6 +512,73 @@ mod tests {
 
         let engine2 = make_engine_with_db(&db);
         assert_eq!(engine2.chunk_count(), 1);
+    }
+
+    fn unit(x: f32, y: f32) -> Embedding {
+        let mut e = [0.0f32; EMBEDDING_DIM];
+        e[0] = x;
+        e[1] = y;
+        e
+    }
+
+    fn meta(path: &str, text: &str) -> ChunkMeta {
+        ChunkMeta {
+            path: path.into(),
+            start_line: 1,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn query_where_ranks_only_matching_paths_and_shows_each_text_once() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut engine = make_engine_with_db(&tmp.path().join("test.db"));
+        let code = (0..200)
+            .map(|i| (unit(1.0, 0.0), meta("a.rs", &format!("code {i}"))))
+            .collect();
+        engine.upsert_file("a.rs", 1, code);
+        for path in ["one/memory.md", "copy/memory.md"] {
+            engine.upsert_file(path, 1, vec![(unit(0.8, 0.6), meta(path, "same note"))]);
+        }
+        engine.upsert_file(
+            "two/memory.md",
+            1,
+            vec![(unit(0.6, 0.8), meta("two/memory.md", "other note"))],
+        );
+
+        let hits = engine.query_where(&unit(1.0, 0.0), 5, |p| p.ends_with("memory.md"));
+
+        let texts: Vec<&str> = hits.iter().map(|h| h.text.as_str()).collect();
+        assert_eq!(texts, ["same note", "other note"]);
+    }
+
+    #[test]
+    fn a_query_after_an_upsert_sees_the_new_chunks() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut engine = make_engine_with_db(&tmp.path().join("test.db"));
+        engine.upsert_file("a.rs", 1, vec![(unit(1.0, 0.0), meta("a.rs", "old"))]);
+        assert_eq!(engine.query(&unit(1.0, 0.0), 5)[0].text, "old");
+
+        engine.upsert_file("a.rs", 2, vec![(unit(1.0, 0.0), meta("a.rs", "new"))]);
+
+        let hits = engine.query(&unit(1.0, 0.0), 5);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].text, "new");
+    }
+
+    #[test]
+    fn holds_detects_chunks_cut_by_an_older_chunker() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut engine = make_engine_with_db(&tmp.path().join("test.db"));
+        engine.upsert_file(
+            "memory.md",
+            1,
+            vec![(unit(1.0, 0.0), meta("memory.md", "cut"))],
+        );
+
+        assert!(engine.holds("memory.md", [(1, "cut")].into_iter()));
+        assert!(!engine.holds("memory.md", [(1, "cut"), (2, "rest")].into_iter()));
+        assert!(!engine.holds("memory.md", [(1, "full")].into_iter()));
     }
 
     #[test]
