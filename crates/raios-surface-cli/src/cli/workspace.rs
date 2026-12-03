@@ -171,10 +171,6 @@ fn cmd_memory_search(query: &str, top: usize, dev_ops: &Path, json: bool) {
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let snippet = raios_runtime::cortex::chunker::snippet(&r.text)
-                .chars()
-                .take(120)
-                .collect::<String>();
             println!(
                 "[{}] {}%  {} / {}:{}",
                 i + 1,
@@ -183,7 +179,10 @@ fn cmd_memory_search(query: &str, top: usize, dev_ops: &Path, json: bool) {
                 filename,
                 r.start_line
             );
-            println!("    \"{}\"", snippet);
+            // The whole chunk: the answer is often far below its first line.
+            for line in r.text.lines() {
+                println!("    {line}");
+            }
             println!();
         }
     }

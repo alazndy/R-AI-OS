@@ -20,7 +20,7 @@ pub struct Chunk {
     pub path: String,
     /// 1-indexed line where this chunk starts.
     pub start_line: usize,
-    /// Text content (trimmed, max MAX_CHUNK_CHARS chars).
+    /// Text content (trimmed, max MAX_CHUNK_CHARS chars; longer sections become several chunks).
     pub text: String,
 }
 
@@ -83,16 +83,6 @@ fn is_heading(line: &str) -> bool {
 
 fn is_text(line: &str) -> bool {
     !line.trim().is_empty() && !is_heading(line)
-}
-
-/// One line that describes a chunk: a leading heading alone does not.
-pub fn snippet(text: &str) -> String {
-    let mut lines = text.trim().lines();
-    let first = lines.next().unwrap_or("");
-    match lines.find(|l| is_text(l)) {
-        Some(body) if is_heading(first) => format!("{first} — {}", body.trim()),
-        _ => first.to_string(),
-    }
 }
 
 // ─── Code chunker ─────────────────────────────────────────────────────────────
@@ -175,18 +165,60 @@ fn chunk_sliding_window(path: &str, content: &str) -> Vec<Chunk> {
 
 // ─── Helper ───────────────────────────────────────────────────────────────────
 
+/// Emits the lines as one chunk, or as several when they exceed MAX_CHUNK_CHARS.
+/// Nothing is cut off: text that is not indexed cannot be found.
 fn flush_chunk(path: &str, lines: &[&str], start_line: usize, out: &mut Vec<Chunk>) {
-    let raw: String = lines.join("\n");
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() < 20 {
+    if lines.join("\n").trim().len() < 20 {
         return; // Skip trivially small chunks
     }
-    let text: String = trimmed.chars().take(MAX_CHUNK_CHARS).collect();
-    out.push(Chunk {
-        path: path.to_string(),
-        start_line,
-        text,
-    });
+    let mut push = |text: &str, start_line: usize| {
+        let text = text.trim();
+        if !text.is_empty() {
+            out.push(Chunk {
+                path: path.to_string(),
+                start_line,
+                text: text.to_string(),
+            });
+        }
+    };
+
+    let mut text = String::new();
+    let mut chars = 0usize;
+    let mut first_line = start_line;
+    for (i, line) in lines.iter().enumerate() {
+        for part in split_long_line(line) {
+            let len = part.chars().count();
+            if !text.is_empty() && chars + 1 + len > MAX_CHUNK_CHARS {
+                push(&text, first_line);
+                text.clear();
+                chars = 0;
+            }
+            if text.is_empty() {
+                first_line = start_line + i;
+            } else {
+                text.push('\n');
+                chars += 1;
+            }
+            text.push_str(part);
+            chars += len;
+        }
+    }
+    push(&text, first_line);
+}
+
+/// Pieces of at most MAX_CHUNK_CHARS characters, cut at whitespace where possible.
+fn split_long_line(mut line: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    while let Some((limit, _)) = line.char_indices().nth(MAX_CHUNK_CHARS) {
+        let cut = line[..limit]
+            .rfind(char::is_whitespace)
+            .filter(|&at| at > 0)
+            .unwrap_or(limit);
+        parts.push(&line[..cut]);
+        line = line[cut..].trim_start();
+    }
+    parts.push(line);
+    parts
 }
 
 #[cfg(test)]
@@ -206,12 +238,38 @@ mod tests {
     }
 
     #[test]
-    fn a_snippet_shows_the_heading_and_the_first_text_line() {
-        assert_eq!(
-            snippet("## Decisions\n\n### Engine\nSQLite in WAL mode.\nMore."),
-            "## Decisions — SQLite in WAL mode."
+    fn a_long_section_is_split_and_loses_no_text() {
+        let long_line = format!("{} END-OF-LINE", "word ".repeat(700));
+        let doc = format!(
+            "## Trail\n- first {}\n- second {}\n{long_line}\n- last entry here",
+            "a ".repeat(500),
+            "b ".repeat(500)
         );
-        assert_eq!(snippet("plain first line\nsecond"), "plain first line");
-        assert_eq!(snippet("## Only a heading"), "## Only a heading");
+
+        let chunks = chunk_file(Path::new("memory.md"), &doc);
+
+        let words = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        let kept: Vec<String> = chunks.iter().flat_map(|c| words(&c.text)).collect();
+        assert_eq!(kept, words(&doc));
+        assert!(chunks
+            .iter()
+            .all(|c| c.text.chars().count() <= MAX_CHUNK_CHARS));
+        let second = chunks
+            .iter()
+            .find(|c| c.text.starts_with("- second"))
+            .unwrap();
+        assert_eq!(second.start_line, 3);
+    }
+
+    #[test]
+    fn text_without_spaces_is_split_on_character_boundaries() {
+        let doc = "ş".repeat(MAX_CHUNK_CHARS * 2 + 7);
+
+        let chunks = chunk_file(Path::new("memory.md"), &doc);
+
+        assert_eq!(
+            chunks.iter().map(|c| c.text.as_str()).collect::<String>(),
+            doc
+        );
     }
 }

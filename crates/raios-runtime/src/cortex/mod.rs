@@ -156,13 +156,17 @@ impl Cortex {
         let mtime = file_mtime(path);
         let path_str = path.to_string_lossy().into_owned();
 
-        if self.engine.is_indexed(&path_str, mtime) {
+        // Memory files are few and cheap to chunk, so they are compared by chunk:
+        // a chunker fix then also reaches files whose mtime never changes.
+        let is_memory = is_memory_file(path);
+        if !is_memory && self.engine.is_indexed(&path_str, mtime) {
             return Ok(false); // unchanged — skip
         }
 
         let content = std::fs::read_to_string(path)?;
         let chunks = chunk_file(path, &content);
-        if chunks.is_empty() {
+        let current = chunks.iter().map(|c| (c.start_line, c.text.as_str()));
+        if chunks.is_empty() || (is_memory && self.engine.holds(&path_str, current)) {
             return Ok(false);
         }
 
@@ -238,8 +242,7 @@ impl Cortex {
         Ok(indexed)
     }
 
-    /// Semantic search filtered to files whose names match any of `filename_patterns`.
-    /// Pulls top_k * 10 candidates, filters by filename suffix, returns best top_k sorted by score.
+    /// Semantic search over the files whose names match any of `filename_patterns`.
     pub fn search_with_filter(
         &self,
         query: &str,
@@ -247,18 +250,9 @@ impl Cortex {
         filename_patterns: &[&str],
     ) -> Result<Vec<VectorResult>> {
         let emb = self.embedder.embed_one(query)?;
-        let candidates = self.engine.query(&emb, top_k.saturating_mul(10));
-        let mut filtered: Vec<VectorResult> = candidates
-            .into_iter()
-            .filter(|r| filename_patterns.iter().any(|pat| r.path.ends_with(pat)))
-            .collect();
-        filtered.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        filtered.truncate(top_k);
-        Ok(filtered)
+        Ok(self.engine.query_where(&emb, top_k, |path| {
+            filename_patterns.iter().any(|pat| path.ends_with(pat))
+        }))
     }
 
     /// Number of chunks currently in the index.
@@ -317,15 +311,18 @@ fn memory_files(root: &Path, projects: &[PathBuf]) -> Vec<PathBuf> {
                         && !e.path().components().any(|c| c.as_os_str() == ".pnpm")
                 })
                 .filter_map(|e| e.ok())
-                .filter(|e| {
-                    e.file_type().is_file() && MEMORY_PATTERNS.iter().any(|p| e.file_name() == *p)
-                })
+                .filter(|e| e.file_type().is_file() && is_memory_file(e.path()))
                 .map(|e| e.into_path())
         })
         .collect()
 }
 
 // ─── Helper ───────────────────────────────────────────────────────────────────
+
+fn is_memory_file(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| MEMORY_PATTERNS.iter().any(|p| name == *p))
+}
 
 fn file_mtime(path: &Path) -> u64 {
     std::fs::metadata(path)
@@ -349,47 +346,6 @@ mod tests {
             text: "x".into(),
             score,
         }
-    }
-
-    fn filter_by_patterns(results: Vec<VectorResult>, patterns: &[&str]) -> Vec<VectorResult> {
-        results
-            .into_iter()
-            .filter(|r| patterns.iter().any(|p| r.path.ends_with(p)))
-            .collect()
-    }
-
-    #[test]
-    fn filter_keeps_only_matching_files() {
-        let results = vec![
-            make_result("/proj/memory.md", 0.9),
-            make_result("/proj/main.rs", 0.8),
-            make_result("/proj/CLAUDE.md", 0.7),
-            make_result("/proj/README.md", 0.6),
-        ];
-        let filtered = filter_by_patterns(results, &["memory.md", "CLAUDE.md"]);
-        assert_eq!(filtered.len(), 2);
-        assert!(filtered
-            .iter()
-            .all(|r| { r.path.ends_with("memory.md") || r.path.ends_with("CLAUDE.md") }));
-    }
-
-    #[test]
-    fn filter_respects_top_k_limit() {
-        let results = (0..20)
-            .map(|i| make_result(&format!("/proj/{}/memory.md", i), 0.9 - i as f32 * 0.01))
-            .collect::<Vec<_>>();
-        let filtered: Vec<VectorResult> = filter_by_patterns(results, &["memory.md"])
-            .into_iter()
-            .take(5)
-            .collect();
-        assert_eq!(filtered.len(), 5);
-    }
-
-    #[test]
-    fn filter_returns_empty_when_no_match() {
-        let results = vec![make_result("/proj/main.rs", 0.9)];
-        let filtered = filter_by_patterns(results, &["memory.md"]);
-        assert!(filtered.is_empty());
     }
 
     fn filter_by_scope(results: Vec<VectorResult>, scope: &std::path::Path) -> Vec<VectorResult> {
