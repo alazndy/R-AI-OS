@@ -85,16 +85,6 @@ fn is_text(line: &str) -> bool {
     !line.trim().is_empty() && !is_heading(line)
 }
 
-/// One line that describes a chunk: a leading heading alone does not.
-pub fn snippet(text: &str) -> String {
-    let mut lines = text.trim().lines();
-    let first = lines.next().unwrap_or("");
-    match lines.find(|l| is_text(l)) {
-        Some(body) if is_heading(first) => format!("{first} — {}", body.trim()),
-        _ => first.to_string(),
-    }
-}
-
 // ─── Code chunker ─────────────────────────────────────────────────────────────
 
 fn chunk_code(path: &str, content: &str) -> Vec<Chunk> {
@@ -281,15 +271,5 @@ mod tests {
             chunks.iter().map(|c| c.text.as_str()).collect::<String>(),
             doc
         );
-    }
-
-    #[test]
-    fn a_snippet_shows_the_heading_and_the_first_text_line() {
-        assert_eq!(
-            snippet("## Decisions\n\n### Engine\nSQLite in WAL mode.\nMore."),
-            "## Decisions — SQLite in WAL mode."
-        );
-        assert_eq!(snippet("plain first line\nsecond"), "plain first line");
-        assert_eq!(snippet("## Only a heading"), "## Only a heading");
     }
 }
