@@ -1,7 +1,28 @@
+use raios_core::security::file_change::FileChangeBoundary;
 use raios_runtime::control_plane::service::{dispatch_control_command, ControlActor};
 use serde_json::{json, Value};
 
 use super::McpServer;
+
+/// Exact match only: a partial name could reach another project.
+fn registered_project(
+    conn: &rusqlite::Connection,
+    project: &str,
+) -> Result<raios_core::db::DbProject, String> {
+    let mut matches = raios_core::db::load_all_projects(conn)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|p| {
+            p.name.eq_ignore_ascii_case(project)
+                || std::path::Path::new(&p.path) == std::path::Path::new(project)
+        });
+    match (matches.next(), matches.next()) {
+        (Some(found), None) => Ok(found),
+        _ => Err(format!(
+            "project must be the exact name or path of one registered project: {project}"
+        )),
+    }
+}
 
 fn extract_validation_errors_from_state_sync(
     state_sync: &Value,
@@ -147,23 +168,36 @@ impl McpServer {
         let agent = args["agent"].as_str().unwrap_or("unknown");
         let action = args["action"].as_str().unwrap_or("");
         let summary = args["summary"].as_str().unwrap_or("");
-        let mem_path =
-            raios_runtime::filebrowser::discover_memory_files(&self.config.dev_ops_path, 1)
-                .into_iter()
-                .next()
-                .map(|e| e.path)
-                .unwrap_or_else(|| self.config.dev_ops_path.join("memory.md"));
+        let (mem_path, existing) = self.memory_file(args)?;
         let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
         let entry = format!(
             "\n<!-- MCP update by {} at {} -->\n- [{}] **{}**: {}\n",
             agent, now, now, action, summary
         );
-        let existing = std::fs::read_to_string(&mem_path).unwrap_or_default();
         raios_core::safe_io::safe_write(&mem_path, &format!("{}{}", existing, entry))
             .map_err(|e| e.to_string())?;
         Ok(
             json!({ "content": [{ "type": "text", "text": format!("Memory updated: {} — {}", action, summary) }] }),
         )
+    }
+
+    /// The memory file `update_state` writes to, with its current content.
+    fn memory_file(&self, args: &Value) -> Result<(std::path::PathBuf, String), String> {
+        let project = args["project"].as_str().map(str::trim).unwrap_or("");
+        if project.is_empty() {
+            return Err("missing project".into());
+        }
+        let conn = raios_core::db::open_db().map_err(|e| e.to_string())?;
+        let found = registered_project(&conn, project)?;
+        // The same boundary as a file change: no symlink or blocked path leads out.
+        let path = FileChangeBoundary::current(&self.config.dev_ops_path)
+            .check(&std::path::Path::new(&found.path).join("memory.md"))?;
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok((path, text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((path, String::new())),
+            // Writing after a failed read would replace the file with the new entry alone.
+            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+        }
     }
 
     pub(super) fn tool_handover(&self, args: &Value) -> Result<Value, String> {
@@ -178,19 +212,7 @@ impl McpServer {
         let context = text("context").unwrap_or("(no context)");
 
         let mut conn = raios_core::db::open_db().map_err(|e| e.to_string())?;
-        // Exact match only: a partial name could deliver the work to another project.
-        let mut matches = raios_core::db::load_all_projects(&conn)
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .filter(|p| {
-                p.name.eq_ignore_ascii_case(project)
-                    || std::path::Path::new(&p.path) == std::path::Path::new(project)
-            });
-        let (Some(found), None) = (matches.next(), matches.next()) else {
-            return Err(format!(
-                "project must be the exact name or path of one registered project: {project}"
-            ));
-        };
+        let found = registered_project(&conn, project)?;
 
         let nonce = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
         let command = raios_contracts::Command::CreateHandoff {
@@ -874,5 +896,46 @@ mod handover_tests {
             );
         }
         assert!(stored().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod update_state_tests {
+    use raios_core::test_support::IsolatedDb;
+    use serde_json::json;
+
+    #[test]
+    fn update_state_writes_only_into_the_named_registered_project() {
+        let _db = IsolatedDb::new();
+        // On Windows the temp dir is under home, where a dot-named root grants nothing.
+        let tmp = tempfile::Builder::new().prefix("raios").tempdir().unwrap();
+        let conn = raios_core::db::open_db().unwrap();
+        for name in ["alpha", "beta"] {
+            let root = tmp.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("memory.md"), format!("# {name}\n")).unwrap();
+            conn.execute(
+                "INSERT INTO projects (name, path, status) VALUES (?1, ?2, 'active')",
+                rusqlite::params![name, root.to_str().unwrap()],
+            )
+            .unwrap();
+        }
+        let mut server = super::McpServer::new_for_test();
+        server.config.dev_ops_path = tmp.path().to_path_buf();
+        // `memory_file`, not the tool: a write would reach a running daemon.
+        let args = |project: &str| json!({"project": project});
+
+        assert!(server.tool_update_state(&json!({"action": "did"})).is_err());
+        assert!(server.memory_file(&args("alph")).is_err());
+        let (path, existing) = server.memory_file(&args("beta")).unwrap();
+        assert_eq!(
+            path.canonicalize().unwrap(),
+            tmp.path().join("beta/memory.md").canonicalize().unwrap()
+        );
+        assert_eq!(existing, "# beta\n");
+
+        // An unreadable file is refused, not replaced.
+        std::fs::write(tmp.path().join("alpha/memory.md"), [0xff, 0xfe]).unwrap();
+        assert!(server.memory_file(&args("alpha")).is_err());
     }
 }

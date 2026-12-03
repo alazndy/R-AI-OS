@@ -53,12 +53,11 @@ fn chunk_markdown(path: &str, content: &str) -> Vec<Chunk> {
     for (i, line) in content.lines().enumerate() {
         let line_no = i + 1;
 
-        let is_heading =
-            line.starts_with("## ") || line.starts_with("### ") || line.starts_with("# ");
         let is_blank = line.trim().is_empty();
 
-        // Flush on heading or after accumulating enough blank-paragraph text
-        if (is_heading && !current_lines.is_empty())
+        // Flush on heading or after accumulating enough blank-paragraph text.
+        // Headings with no text yet stay with what follows: alone they say nothing.
+        if (is_heading(line) && current_lines.iter().any(|l| is_text(l)))
             || (is_blank && current_lines.len() >= CHUNK_LINES)
         {
             flush_chunk(path, &current_lines, current_start, &mut chunks);
@@ -76,6 +75,24 @@ fn chunk_markdown(path: &str, content: &str) -> Vec<Chunk> {
 
     let _ = start_line; // suppress warning
     chunks
+}
+
+fn is_heading(line: &str) -> bool {
+    line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### ")
+}
+
+fn is_text(line: &str) -> bool {
+    !line.trim().is_empty() && !is_heading(line)
+}
+
+/// One line that describes a chunk: a leading heading alone does not.
+pub fn snippet(text: &str) -> String {
+    let mut lines = text.trim().lines();
+    let first = lines.next().unwrap_or("");
+    match lines.find(|l| is_text(l)) {
+        Some(body) if is_heading(first) => format!("{first} — {}", body.trim()),
+        _ => first.to_string(),
+    }
 }
 
 // ─── Code chunker ─────────────────────────────────────────────────────────────
@@ -170,4 +187,31 @@ fn flush_chunk(path: &str, lines: &[&str], start_line: usize, out: &mut Vec<Chun
         start_line,
         text,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_heading_stays_with_the_text_that_follows_it() {
+        let doc = "# Project memory file\n\n## Technical decisions\n\n### Database engine\nSQLite in WAL mode.\n## Current focus\nShip the audit fixes.\n";
+
+        let chunks = chunk_file(Path::new("memory.md"), doc);
+
+        assert_eq!(chunks.len(), 2, "{chunks:?}");
+        assert!(chunks[0].text.contains("SQLite in WAL mode."));
+        assert_eq!(chunks[0].start_line, 1);
+        assert_eq!(chunks[1].start_line, 7);
+    }
+
+    #[test]
+    fn a_snippet_shows_the_heading_and_the_first_text_line() {
+        assert_eq!(
+            snippet("## Decisions\n\n### Engine\nSQLite in WAL mode.\nMore."),
+            "## Decisions — SQLite in WAL mode."
+        );
+        assert_eq!(snippet("plain first line\nsecond"), "plain first line");
+        assert_eq!(snippet("## Only a heading"), "## Only a heading");
+    }
 }

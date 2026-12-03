@@ -8,7 +8,6 @@ Integrates the R-AI-OS AI OS Kernel (`aiosd` daemon) directly into VS Code.
 - **Status Bar** — Real-time project health score (compliance grade, git dirty state). Click to run a full health check.
 - **Refactor Panel** — Background scan on every save; flags oversized/risky files in a dedicated Explorer tree view, gutter decorations, and a status bar item. Thresholds are configurable per file extension.
 - **Security Diagnostics** — OWASP scan results surfaced as inline editor diagnostics + file decorations, debounced on save.
-- **Diff Inbox** — Review and approve/reject agent-generated changes via VS Code's native diff viewer.
 - **Jump to Code** — TUI `[o]` key opens files directly in VS Code.
 - **Command Palette** — `Ctrl+Shift+P` → `R-AI-OS:` commands (see below).
 
@@ -38,7 +37,7 @@ Keybindings: `Ctrl+Shift+R S` (Security Scan), `Ctrl+Shift+R H` (Health Check), 
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `raios.daemonPort` | `42069` | aiosd TCP IPC port (status bar, diff inbox, jump-to-code) |
+| `raios.daemonPort` | `42069` | aiosd TCP IPC port (status bar, jump-to-code) |
 | `raios.httpPort` | `42071` | aiosd HTTP API port (sidebar webview data) |
 | `raios.pathToBinary` | `raios` | Path to the `raios` executable. Defaults to resolving from PATH / common install locations. |
 | `raios.pollInterval` | `30` | Status bar refresh interval (seconds) |
@@ -56,7 +55,7 @@ Keybindings: `Ctrl+Shift+R S` (Security Scan), `Ctrl+Shift+R H` (Health Check), 
 
 The extension talks to `aiosd` over two channels:
 
-- **TCP IPC** (`127.0.0.1:42069`) — used by the status bar, diff inbox, and jump-to-code. Authenticated with the token at `~/.config/raios/.ipc_token` (or `%APPDATA%\raios\.ipc_token` on Windows).
+- **TCP IPC** (`127.0.0.1:42069`) — used by the status bar and jump-to-code. Authenticated with the token at `~/.config/raios/.ipc_token` (or `%APPDATA%\raios\.ipc_token` on Windows).
 - **HTTP API** (`127.0.0.1:42071`) — used by the sidebar webview (Git status, Plans, Tasks, Swarm). Authenticated with a Bearer token read from `~/.config/raios/.session_token` (or the Windows equivalent), cached in VS Code's Secrets Storage as a backup.
 
 If the daemon is not running, the extension attempts to spawn it automatically; otherwise it degrades gracefully and retries.

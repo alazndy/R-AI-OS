@@ -31,16 +31,22 @@ const LOCK_FILE: &str = "anka.lock";
 
 /// Holder of ANKA's exclusive interprocess lock.
 ///
-/// Dropping the value releases the lock, because the lock lives on the descriptor and
-/// the descriptor closes with it — there is no unlock to forget and no lock-file state
-/// to go stale. The value intentionally exposes no way to release early, so a critical
+/// Dropping the value releases the lock. It unlocks before the descriptor closes,
+/// because a process being spawned elsewhere holds a copy of the descriptor until it
+/// execs, and closing alone would leave the lock held for that long. There is no
+/// lock-file state to go stale. The value intentionally exposes no way to release early, so a critical
 /// section cannot be exited by mistake while shared state is still being rewritten.
 #[derive(Debug)]
 pub struct AnkaLock {
-    /// Held purely for its lifetime: the advisory lock exists on this descriptor and
-    /// is released the moment it closes. `_file` rather than `file` because nothing
-    /// reads it — keeping it alive *is* the whole contract.
-    _file: File,
+    /// The advisory lock exists on this descriptor.
+    file: File,
+}
+
+impl Drop for AnkaLock {
+    fn drop(&mut self) {
+        // Closing the descriptor still releases the lock if this fails.
+        let _ = self.file.unlock();
+    }
 }
 
 impl AnkaLock {
@@ -52,7 +58,7 @@ impl AnkaLock {
         let file = Self::open(cache)?;
         file.lock()
             .with_context(|| format!("could not lock {}", cache.join(LOCK_FILE).display()))?;
-        Ok(Self { _file: file })
+        Ok(Self { file })
     }
 
     /// Take the lock only if it is free right now.
@@ -64,7 +70,7 @@ impl AnkaLock {
     pub fn try_acquire(cache: &Path) -> Result<Option<Self>> {
         let file = Self::open(cache)?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _file: file })),
+            Ok(()) => Ok(Some(Self { file })),
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(error)) => Err(error)
                 .with_context(|| format!("could not lock {}", cache.join(LOCK_FILE).display())),
@@ -199,6 +205,19 @@ mod tests {
             br#"{"records":[]}"#
         );
         drop(held);
+    }
+
+    /// A process spawned elsewhere holds a copy of the descriptor until it execs.
+    #[test]
+    fn releasing_frees_the_lock_even_while_a_duplicate_descriptor_is_open() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cache = temp.path().join("anka");
+        let held = AnkaLock::acquire(&cache).expect("acquire");
+        let _duplicate = held.file.try_clone().expect("duplicate");
+
+        drop(held);
+
+        assert!(AnkaLock::try_acquire(&cache).expect("try").is_some());
     }
 
     /// A symlink where the lock file should be is rejected, not followed: locking a

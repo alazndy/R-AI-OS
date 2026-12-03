@@ -527,26 +527,6 @@ pub async fn handle_client_connection(h: ClientHandle) {
                                 &v, &state_for_client, &mut writer,
                             ).await;
                         }
-                        "GetPendingDiffs" => {
-                            super::cmd::file::handle_get_pending_diffs(
-                                &state_for_client, &mut writer,
-                            ).await;
-                        }
-                        "ApproveDiff" => {
-                            if matches!(
-                                super::cmd::file::handle_approve_diff(
-                                    &v, &state_for_client, &mut writer,
-                                ).await,
-                                super::cmd::CmdResult::Disconnect
-                            ) {
-                                return;
-                            }
-                        }
-                        "RejectDiff" => {
-                            super::cmd::file::handle_reject_diff(
-                                &v, &state_for_client, &mut writer,
-                            ).await;
-                        }
                         // ── job factory ──────────────────────────────────────────────────
                         "SubmitJob" => {
                             super::cmd::jobs::handle_submit_job(

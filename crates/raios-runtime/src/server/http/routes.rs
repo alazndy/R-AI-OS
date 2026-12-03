@@ -4,14 +4,11 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use base64::Engine;
 use serde::Deserialize;
 use serde_json::json;
-use std::path::Path;
 use std::sync::Arc;
 
 use raios_core::config::Config;
-use raios_core::security::file_change::FileChangeBoundary;
 
 use super::{plans, AppState};
 
@@ -73,10 +70,9 @@ pub(super) struct ApprovePayload {
 
 pub(super) async fn handle_approve(
     Extension(actor): Extension<crate::control_plane::service::ControlActor>,
-    State(state): State<AppState>,
     Json(payload): Json<ApprovePayload>,
 ) -> Response {
-    // Approving merges a branch or writes a file: same rule as `handle_steer`.
+    // Approving merges a branch: same rule as `handle_steer`.
     if !actor.may_mutate_control_plane() {
         return (
             StatusCode::FORBIDDEN,
@@ -87,10 +83,10 @@ pub(super) async fn handle_approve(
         )
             .into_response();
     }
-    apply_approval(state, payload).await.into_response()
+    apply_approval(payload).await.into_response()
 }
 
-async fn apply_approval(state: AppState, payload: ApprovePayload) -> Json<serde_json::Value> {
+async fn apply_approval(payload: ApprovePayload) -> Json<serde_json::Value> {
     let swarm_store = Arc::new(crate::swarm::store::SwarmStore::new(
         crate::swarm::store::SwarmStore::default_path(),
     ));
@@ -114,30 +110,7 @@ async fn apply_approval(state: AppState, payload: ApprovePayload) -> Json<serde_
         }
     }
 
-    let mut s = state.daemon_state.write().await;
-    if let Some(pos) = s.pending_diffs.iter().position(|d| d.id == payload.task_id) {
-        // The lock stays held while writing, so the diff is applied once and
-        // only leaves the queue when the write succeeded.
-        let diff = s.pending_diffs[pos].clone();
-        if let Ok(content) = decode_base64(&diff.proposed) {
-            let file_path = Path::new(&diff.file_path);
-            if let Some(config) = Config::load() {
-                if let Ok(target) =
-                    FileChangeBoundary::current(&config.dev_ops_path).check(file_path)
-                {
-                    if std::fs::write(target, content).is_ok() {
-                        s.pending_diffs.remove(pos);
-                        return Json(
-                            json!({ "status": "ok", "message": format!("File diff {} approved and written", payload.task_id) }),
-                        );
-                    }
-                }
-            }
-        }
-        return Json(json!({ "status": "error", "message": "Failed to apply proposed changes" }));
-    }
-
-    Json(json!({ "status": "error", "message": "Task or diff ID not found" }))
+    Json(json!({ "status": "error", "message": "Task not found" }))
 }
 
 #[derive(Deserialize)]
@@ -458,12 +431,6 @@ fn http_may_execute(command: &raios_contracts::FactoryCommand) -> bool {
     )
 }
 
-fn decode_base64(s: &str) -> anyhow::Result<Vec<u8>> {
-    base64::engine::general_purpose::STANDARD
-        .decode(s)
-        .map_err(Into::into)
-}
-
 #[derive(Deserialize)]
 pub(super) struct ClientIdQuery {
     client_id: String,
@@ -743,7 +710,7 @@ mod notification_tests {
 mod access_tests {
     use super::*;
     use crate::control_plane::service::ControlActor;
-    use crate::daemon::state::{DaemonState, PendingDiff};
+    use crate::daemon::state::DaemonState;
     use axum::{body::Body, http::Request, routing::post, Router};
     use raios_core::test_support::IsolatedDb;
     use tower::ServiceExt;
@@ -839,76 +806,5 @@ mod access_tests {
             send(app_state(), ControlActor::local_session(), "/a2a", message).await,
             StatusCode::OK
         );
-    }
-
-    #[tokio::test]
-    async fn a_diff_that_cannot_be_written_stays_pending() {
-        let _env = Env::new();
-        let outside = tempfile::tempdir().unwrap();
-        let state = app_state();
-        state
-            .daemon_state
-            .write()
-            .await
-            .pending_diffs
-            .push_back(PendingDiff {
-                id: "diff-1".into(),
-                project: "p".into(),
-                file_path: outside
-                    .path()
-                    .join("missing/file.txt")
-                    .to_string_lossy()
-                    .into_owned(),
-                original: String::new(),
-                proposed: "bmV3".into(),
-                agent: "agent".into(),
-                description: String::new(),
-                created_at: String::new(),
-            });
-
-        send(
-            state.clone(),
-            ControlActor::local_session(),
-            "/api/approve",
-            serde_json::json!({"task_id": "diff-1"}),
-        )
-        .await;
-
-        assert_eq!(state.daemon_state.read().await.pending_diffs.len(), 1);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn an_approved_diff_is_written_only_into_registered_projects() {
-        let env = crate::test_workspace::TestWorkspace::new();
-        for (target, written) in [
-            (env.root.join("outside.txt"), false),
-            (env.project.join("inside.txt"), true),
-        ] {
-            let state = app_state();
-            state
-                .daemon_state
-                .write()
-                .await
-                .pending_diffs
-                .push_back(PendingDiff {
-                    id: "diff-1".into(),
-                    project: "p".into(),
-                    file_path: target.to_string_lossy().into_owned(),
-                    original: String::new(),
-                    proposed: "bmV3".into(),
-                    agent: "agent".into(),
-                    description: String::new(),
-                    created_at: String::new(),
-                });
-            send(
-                state,
-                ControlActor::local_session(),
-                "/api/approve",
-                serde_json::json!({"task_id": "diff-1"}),
-            )
-            .await;
-            assert_eq!(target.exists(), written, "{target:?}");
-        }
     }
 }
