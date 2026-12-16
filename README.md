@@ -730,6 +730,8 @@ targets = ["~/.claude/rules", "~/.antigravity/rules"]
 | `raios obsidian-sync [--vault <path>] [--dry-run]` | Regenerate the Obsidian vault (`~/Obsidian` by default) from current raios project data — one note per project, a `<category>-MOC.md` per category, and a root `Proje Atlası.md` index. Every run fully overwrites project notes/MOCs/index; manual edits made directly inside a vault note are lost on the next sync |
 | `raios task "<description>"` | Route task to best agent |
 | `raios handoff --to <agent> --status <SUCCESS\|FAILED\|BLOCKER> --msg "<text>"` | Atomic agent-to-agent handoff via the control plane |
+| `raios handoffs take <id>` | Deliver a waiting handoff into the current `raios run` session |
+| `raios handoffs hook` | Claude Code `UserPromptSubmit` hook: announces a handoff that arrived while the session was running |
 | `raios trace record/search/forget` | Store, recall, and delete local tool/session trace memory |
 | `raios trace kg-export [query]` | Export trace memory as MemPalace-compatible KG triple JSON |
 | `raios mem export-portable [output.json]` | Export all structured memory items as a portable JSON snapshot; refuses secret-like content |

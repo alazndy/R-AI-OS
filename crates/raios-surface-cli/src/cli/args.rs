@@ -39,6 +39,10 @@ pub enum HandoffsCmd {
     Done { id: String },
     /// Remove a handoff from the queue and default list, preserving its history.
     Remove { id: String },
+    /// Claude Code `UserPromptSubmit` hook: announce a handoff waiting for this session.
+    Hook,
+    /// Deliver a waiting handoff into this `raios run` session.
+    Take { id: String },
 }
 
 #[derive(Subcommand)]

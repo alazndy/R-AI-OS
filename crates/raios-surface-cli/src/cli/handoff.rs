@@ -4,6 +4,14 @@ use std::path::{Path, PathBuf};
 
 pub(super) fn cmd_handoffs(command: super::HandoffsCmd, json: bool) -> anyhow::Result<()> {
     use std::io::IsTerminal;
+    match &command {
+        super::HandoffsCmd::Hook => {
+            super::handoff_hook::cmd_hook();
+            return Ok(());
+        }
+        super::HandoffsCmd::Take { id } => return super::handoff_hook::cmd_take(id),
+        _ => {}
+    }
     let conn = raios_core::db::open_db()?;
     match command {
         super::HandoffsCmd::List { all, project, top } => {
@@ -95,6 +103,7 @@ pub(super) fn cmd_handoffs(command: super::HandoffsCmd, json: bool) -> anyhow::R
                 println!("Handoff removed from queue and default list: {id}. History retained with --all.");
             }
         }
+        super::HandoffsCmd::Hook | super::HandoffsCmd::Take { .. } => {}
     }
     Ok(())
 }

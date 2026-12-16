@@ -70,7 +70,7 @@
 - An uncommitted `RAIOS_TRACE_DB` debug hook in `raios-core/src/db/mod.rs` (appends the calling thread's name to a file on every `db_path()`) sits in the dev working tree; it looks like leftover test-isolation tracing and should not ship.
 
 ## Change Log & Agent Trail
-- [2026-12-17] [Claude Kaira]: Fixed: a handoff that the owner approved and then removed or completed was still delivered. Designed hook delivery into running sessions (`docs/superpowers/specs/2026-12-17-handoff-hook-design.md`, Opus reviewed, not implemented).
+- [2026-12-17] [Claude Kaira]: Fixed: a handoff that the owner approved and then removed or completed was still delivered. Designed hook delivery into running sessions (`docs/superpowers/specs/2026-12-17-handoff-hook-design.md`, Opus reviewed). Implemented `raios handoffs hook` and `take`; end-to-end tested on a temp DB. Hook not installed yet.
 - [2026-12-17] [Claude Kaira]: User decision: agents take handoffs from their own project only. `get_inbox` now scopes to the MCP server's directory (`all_projects: true` for all). Fixed `project_id_for_file_path`: `/p/app-two` no longer matches `/p/app`. Branch `fix/project-scoped-inbox`. Removed 3 stale handoffs from the queue.
 - [2026-12-10] [Claude Kaira]: Added an Active Objective: close the recall gap between `raios memory` (8/10) and MemPalace (9/10). The user wants `raios memory` to miss no more than MemPalace. No code changed. MemPalace stays a CLI second tool; MCP is not connected.
 - [2026-12-03] [Claude Kaira]: Removed the pending diff queue (user decision 26 A): no code ever filled it. File change approval is `RequestFileChange` / `ApproveFileChange`. `/api/approve` now serves swarm tasks only.

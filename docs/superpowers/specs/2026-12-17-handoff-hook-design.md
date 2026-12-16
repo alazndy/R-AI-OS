@@ -1,6 +1,6 @@
 # Handoff delivery into a running session
 
-Status: proposed. No code yet.
+Status: implemented. The hook is not installed by raios; see Install.
 
 ## Problem
 
