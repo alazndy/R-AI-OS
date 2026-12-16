@@ -3,13 +3,12 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Inbox, Item } from '../types'
 
-const PANE = 'raios-inbox'
 // Binary name to handoff name. Claude is listed per account instead.
 const AGENTS = { codex: 'codex', opencode: 'opencode', agy: 'antigravity' }
 const inbox = atom(
   { plugin: 'raios-inbox', key: 'inbox' } as const,
-  { items: [], to: 'codex', agents: [], note: '', sent: 0 } as Inbox,
-  { shape: 'inbox-2' },
+  { isOpen: false, items: [], to: 'codex', agents: [], note: '', sent: 0 } as Inbox,
+  { shape: 'inbox-3' },
 )
 
 // The same naming as raios: ~/.claude is `default`, ~/.claude-work is `work`.
@@ -142,58 +141,52 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'inbox' }, async $ => {
-    await refresh($)
-    await $.ui.open({ id: PANE, title: 'Handoff' })
+    const { isOpen } = await read($, inbox)
+    if (!isOpen) await refresh($)
+    await update($, inbox, s => ({ ...s, isOpen: !isOpen }))
 
-    return { text: 'Handoff paneli açıldı.' }
+    return { text: isOpen ? 'Handoff şeridi kapandı.' : 'Handoff şeridi açıldı.' }
   })
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Input } = $.ui.resolve(e)
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const s = await read($, inbox)
-    const { isWrapped, me, project } = await session($)
+    if (!s.isOpen || e.props.hasSurvey) return next(e)
+    const { Box, Text, Button, Input } = $.ui.resolve(e)
+    const { isWrapped } = await session($)
 
     return (
-      <Box flexDirection="column" gap={1}>
-        <Text bold>{project.split('/').pop()}</Text>
-        <Box flexDirection="column">
-          <Text bold>Gelen</Text>
-          {s.items.length === 0 && <Text dimColor>Bekleyen yok.</Text>}
-          {s.items.map(item => (
-            <Box key={item.id} flexDirection="column">
-              <Text>
-                {item.from}: {item.goal}
-              </Text>
-              <Box gap={2}>
-                {isWrapped && <Button key={`take-${item.id}`} onPress={() => take($, item.id)}>Al</Button>}
-                <Button key={`reject-${item.id}`} onPress={() => reject($, item.id)}>Reddet</Button>
-              </Box>
-            </Box>
-          ))}
-          {!isWrapped && <Text dimColor>Almak için oturumu `raios run` ile aç.</Text>}
-        </Box>
-        <Box flexDirection="column">
-          <Text bold>Gönder</Text>
-          <Box gap={2}>
-            {s.agents.map(a => (
-              <Button
-                key={`to-${a}`}
-                onPress={() => update($, inbox, old => ({ ...old, to: a }))}
-              >
-                {s.to === a ? `● ${a}` : a}
-              </Button>
-            ))}
+      <Box flexDirection="column">
+        {s.items.map(item => (
+          <Box key={item.id} gap={1}>
+            <Text wrap="truncate-end">
+              {item.from}: {item.goal}
+            </Text>
+            {isWrapped && <Button key={`take-${item.id}`} onPress={() => take($, item.id)}>Al</Button>}
+            <Button key={`reject-${item.id}`} onPress={() => reject($, item.id)}>Reddet</Button>
           </Box>
-          <Input
-            key={`message-${s.sent}`}
-            placeholder="Mesaj yaz, Enter ile gönder"
-            submitLabel="gönder"
-            rows={4}
-            onSubmit={text => send($, text)}
-          />
+        ))}
+        <Box gap={1} flexWrap="wrap">
+          <Text bold>Handoff</Text>
+          {s.items.length === 0 && <Text dimColor>gelen yok ·</Text>}
+          {s.agents.map(a => (
+            <Button
+              key={`to-${a}`}
+              onPress={() => update($, inbox, old => ({ ...old, to: a }))}
+            >
+              {s.to === a ? `● ${a}` : a}
+            </Button>
+          ))}
+          <Button key="refresh" onPress={() => refresh($)}>Yenile</Button>
+          <Button key="close" onPress={() => update($, inbox, old => ({ ...old, isOpen: false }))}>✕</Button>
+          {s.note !== '' && <Text dimColor>{s.note}</Text>}
         </Box>
-        <Button key="refresh" onPress={() => refresh($)}>Yenile</Button>
-        {s.note !== '' && <Text dimColor>{s.note}</Text>}
+        <Input
+          key={`message-${s.sent}`}
+          label={`→ ${s.to}`}
+          placeholder="mesaj yaz, Enter ile gönder"
+          submitLabel="gönder"
+          onSubmit={text => send($, text)}
+        />
       </Box>
     )
   })

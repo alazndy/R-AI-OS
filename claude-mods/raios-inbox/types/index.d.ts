@@ -1,6 +1,7 @@
 export type Item = { id: string; from: string; goal: string }
 
 export type Inbox = {
+  isOpen: boolean
   items: Item[]
   to: string
   /** Installed agents this session can send to. */
