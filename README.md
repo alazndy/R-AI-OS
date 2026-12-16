@@ -263,7 +263,7 @@ The report carries `findings`, `evidence`, `edge_cases_considered`, `open_questi
 - `git diff --stat HEAD` is attached automatically — the receiving agent sees what changed without being told.
 - A new handoff to the same agent/project supersedes any still-pending one (old approval → `expired`, artifact → `superseded`, task → `cancelled`), so the queue never accumulates stale notes.
 - Delivery is real, not an unread env var: the next `raios run`/`raios task` for that agent injects the `[HANDOVER CONTEXT]` via the CLI's own prompt flag — `claude --append-system-prompt`, `codex <prompt>`, `opencode --prompt`, `agy --prompt-interactive` — and marks it consumed only once the process actually starts.
-- Visible at the terminal via the **Inbox** TUI panel (pending approvals, active runs, blocked tasks) or programmatically via the `get_inbox` MCP tool.
+- Visible at the terminal via the **Inbox** TUI panel (pending approvals, active runs, blocked tasks) or programmatically via the `get_inbox` MCP tool (current project only; pass `all_projects: true` for the whole machine).
 
 ### 🧠 Trace Memory — Local Fix Recall
 

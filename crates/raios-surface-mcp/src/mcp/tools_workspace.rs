@@ -233,13 +233,29 @@ impl McpServer {
         ) }] }))
     }
 
-    pub(super) fn tool_get_inbox(&self) -> Result<Value, String> {
+    pub(super) fn tool_get_inbox(&self, args: &Value) -> Result<Value, String> {
         let conn = raios_core::db::open_db().map_err(|e| e.to_string())?;
-        let tasks = raios_core::db::cp_query_active_tasks(&conn).unwrap_or_default();
-        let approvals =
+        let mut tasks = raios_core::db::cp_query_active_tasks(&conn).unwrap_or_default();
+        let mut approvals =
             raios_core::db::cp_query_pending_approvals_scored(&conn).unwrap_or_default();
-        let runs = raios_core::db::cp_query_active_runs(&conn).unwrap_or_default();
-        let blocked = raios_core::db::cp_query_blocked_tasks(&conn).unwrap_or_default();
+        let mut runs = raios_core::db::cp_query_active_runs(&conn).unwrap_or_default();
+        let mut blocked = raios_core::db::cp_query_blocked_tasks(&conn).unwrap_or_default();
+        // An agent takes work from its own project; the whole machine is opt-in.
+        if !args["all_projects"].as_bool().unwrap_or(false) {
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            let cwd = cwd.to_string_lossy();
+            let here = raios_core::db::project_id_for_file_path(&conn, &cwd);
+            let ours = |path: Option<&str>| {
+                path.is_some_and(|path| match here {
+                    Some(id) => raios_core::db::project_id_for_file_path(&conn, path) == Some(id),
+                    None => path == cwd,
+                })
+            };
+            tasks.retain(|t| ours(t.project_path.as_deref()));
+            approvals.retain(|a| ours(a.approval.project_path.as_deref()));
+            blocked.retain(|t| ours(t.project_path.as_deref()));
+            runs.retain(|r| tasks.iter().any(|t| t.id == r.task_id));
+        }
         let summary = format!(
             "Inbox: {} active task(s), {} pending approval(s), {} active run(s), {} blocked task(s)",
             tasks.len(),
