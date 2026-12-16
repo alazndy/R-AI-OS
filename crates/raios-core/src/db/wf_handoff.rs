@@ -383,6 +383,7 @@ fn select_pending_handoff(
                     OR (run.status = 'succeeded' AND run.exit_reason = 'handover_approved_by_owner'))
                AND art.kind = 'handover_note'
                AND art.status = 'submitted'
+               AND COALESCE(json_extract(art.metadata_json,'$.user_status'),'') NOT IN ('removed','completed')
                AND t.assignee_id = ?1
                AND ((?2 IS NULL AND ?3 IS NULL) OR t.project_id = ?2
                     OR (?2 IS NULL AND contract.workspace_root = ?3))
@@ -605,7 +606,8 @@ pub fn cp_mark_handoff_delivered(
                AND r.provider = 'handoff'
                AND (r.status = 'awaiting_approval'
                     OR (r.status = 'succeeded' AND r.exit_reason = 'handover_approved_by_owner'))
-               AND a.kind = 'handover_note' AND a.status = 'submitted'",
+               AND a.kind = 'handover_note' AND a.status = 'submitted'
+               AND COALESCE(json_extract(a.metadata_json,'$.user_status'),'') NOT IN ('removed','completed')",
             params![approval_id, resolved_by],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
