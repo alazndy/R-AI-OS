@@ -167,21 +167,25 @@ export const register: Register = on => {
     const s = await read($, inbox)
     if (!s.isOpen || e.props.hasSurvey) return next(e)
     const { Box, Text, Button, Input } = $.ui.resolve(e)
-    const { isWrapped, project } = await session($)
+    const { isWrapped } = await session($)
     const short = (name: string) => name.replace(/_kaira$/, '')
 
     return (
-      <Box flexDirection="column" borderStyle="round" borderColor="suggestion" paddingX={1}>
-        <Box gap={1}>
-          <Text bold color="suggestion">📬 Handoff</Text>
-          <Text dimColor>{project.split('/').pop()}</Text>
-          {s.items.length > 0 ? (
-            <Text color="warning">🔔 {s.items.length} bekliyor</Text>
-          ) : (
-            <Text dimColor>· gelen yok</Text>
-          )}
+      <Box flexDirection="column">
+        <Box gap={1} flexWrap="wrap">
+          <Text bold color="suggestion">📬</Text>
+          {s.agents.map(a => (
+            <Button key={`to-${a}`} plain onPress={() => update($, inbox, old => ({ ...old, to: a }))}>
+              <Text color={s.to === a ? 'success' : 'inactive'} bold={s.to === a}>
+                {label(a)}
+                {s.to === a ? ' ●' : ''}
+              </Text>
+            </Button>
+          ))}
           <Box flexGrow={1} />
-          <Button key="refresh" plain onPress={() => refresh($)}>🔄 Yenile</Button>
+          {s.note !== '' && <Text dimColor>{s.note}</Text>}
+          {s.items.length > 0 && <Text color="warning">🔔 {s.items.length}</Text>}
+          <Button key="refresh" plain onPress={() => refresh($)}>🔄</Button>
           <Button key="close" plain onPress={() => update($, inbox, old => ({ ...old, isOpen: false }))}>✕</Button>
         </Box>
         {s.items.map(item => (
@@ -190,28 +194,17 @@ export const register: Register = on => {
             <Text wrap="truncate-end">{item.goal}</Text>
             <Box flexGrow={1} />
             {isWrapped && (
-              <Button key={`take-${item.id}`} variant="primary" onPress={() => take($, item.id)}>✅ Al</Button>
+              <Button key={`take-${item.id}`} variant="primary" onPress={() => take($, item.id)}>✅</Button>
             )}
-            <Button key={`reject-${item.id}`} onPress={() => reject($, item.id)}>🗑 Reddet</Button>
+            <Button key={`reject-${item.id}`} onPress={() => reject($, item.id)}>🗑</Button>
           </Box>
         ))}
-        <Box gap={2} flexWrap="wrap">
-          <Text dimColor>Kime</Text>
-          {s.agents.map(a => (
-            <Button key={`to-${a}`} plain onPress={() => update($, inbox, old => ({ ...old, to: a }))}>
-              <Text color={s.to === a ? 'success' : 'inactive'} bold={s.to === a}>
-                {s.to === a ? '●' : '○'} {label(a)}
-              </Text>
-            </Button>
-          ))}
-        </Box>
         <Input
           key={`message-${s.sent}`}
           placeholder={`✏️ ${label(s.to)} için mesaj, Enter ile gönder`}
           submitLabel="gönder"
           onSubmit={text => send($, text)}
         />
-        {s.note !== '' && <Text dimColor>{s.note}</Text>}
       </Box>
     )
   })
