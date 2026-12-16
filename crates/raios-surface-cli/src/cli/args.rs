@@ -321,6 +321,9 @@ pub enum Commands {
         /// Start the receiving agent immediately in this project after recording the handoff
         #[arg(long, conflicts_with = "json")]
         run: bool,
+        /// Claude account that must receive it (`default` for ~/.claude, `work` for ~/.claude-work).
+        #[arg(long, conflicts_with = "run")]
+        account: Option<String>,
     },
     /// List handoffs, confirm completed work, or remove queued handoffs.
     Handoffs {

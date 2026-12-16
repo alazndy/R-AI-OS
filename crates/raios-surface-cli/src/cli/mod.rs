@@ -237,6 +237,7 @@ pub fn run(cli: Cli) {
             report,
             project,
             run,
+            account,
         } => {
             // Global flags before the subcommand are propagated after clap's
             // local conflict validation, so reject this combination here too.
@@ -245,7 +246,7 @@ pub fn run(cli: Cli) {
                 std::process::exit(1);
             }
             let project_path = resolve_project_path(project, &cfg.dev_ops_path);
-            handoff::cmd_handoff(to, status, msg, report, &project_path, cli.json);
+            handoff::cmd_handoff(to, status, msg, report, account, &project_path, cli.json);
             if run {
                 let agent = match to {
                     HandoffTarget::ClaudeKaira => "claude",

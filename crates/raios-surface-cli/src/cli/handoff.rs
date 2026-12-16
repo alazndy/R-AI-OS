@@ -66,6 +66,9 @@ pub(super) fn cmd_handoffs(command: super::HandoffsCmd, json: bool) -> anyhow::R
                     "  Project: {}",
                     row.project.as_deref().unwrap_or("unregistered")
                 );
+                if let Some(account) = &row.account {
+                    println!("  Account: {account}");
+                }
                 println!("  Directory: {}", row.directory);
                 println!("  Created: {}", row.created_at);
                 for line in row.message.lines().take(3) {
@@ -173,11 +176,42 @@ fn resolve_report(msg: Option<String>, report_path: Option<PathBuf>) -> HandoffR
     }
 }
 
+/// An account that no session runs under would leave the handoff queued forever.
+fn check_account(
+    account: &str,
+    to_agent: &str,
+    from_agent: &str,
+    from_account: Option<&str>,
+) -> Result<(), String> {
+    if to_agent != "claude_kaira" {
+        return Err("--account applies to claude-kaira only".into());
+    }
+    if from_agent == to_agent && from_account == Some(account) {
+        return Err("that is this session's own account".into());
+    }
+    let dir = match account {
+        "default" => ".claude".to_string(),
+        name => format!(".claude-{name}"),
+    };
+    let is_name = !account.is_empty()
+        && account
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    if is_name && dirs::home_dir().is_some_and(|home| home.join(&dir).is_dir()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "no Claude account '{account}' (~/{dir} is missing)"
+        ))
+    }
+}
+
 pub(super) fn cmd_handoff(
     to: HandoffTarget,
     status: HandoffStatus,
     msg: Option<String>,
     report_path: Option<PathBuf>,
+    account: Option<String>,
     project_path: &Path,
     json: bool,
 ) {
@@ -195,6 +229,14 @@ pub(super) fn cmd_handoff(
         std::env::var("RAIOS_AGENT_IDENTITY").unwrap_or_else(|_| "claude_kaira".into());
     let to_agent = to.as_str();
     let status_str = status.as_str();
+    let from_account = raios_core::db::handoff_account(&from_agent);
+    if let Some(account) = &account {
+        if let Err(problem) = check_account(account, to_agent, &from_agent, from_account.as_deref())
+        {
+            eprintln!("Handoff failed: {problem}");
+            std::process::exit(1);
+        }
+    }
     let project_path_str = project_path.to_string_lossy();
     let diff_stat = raios_runtime::git_utils::diff_stat(project_path);
 
@@ -222,7 +264,7 @@ pub(super) fn cmd_handoff(
         std::process::exit(1);
     }
 
-    let ids = match raios_core::db::create_handoff_workflow(
+    let ids = match raios_core::db::create_handoff_workflow_for_account(
         &conn,
         raios_core::db::HandoffWorkflowInput {
             project_path: &project_path_str,
@@ -233,6 +275,8 @@ pub(super) fn cmd_handoff(
             diff_stat: diff_stat.as_deref(),
             report: Some(&report),
         },
+        account.as_deref(),
+        from_account.as_deref(),
     ) {
         Ok(ids) => ids,
         Err(e) => {

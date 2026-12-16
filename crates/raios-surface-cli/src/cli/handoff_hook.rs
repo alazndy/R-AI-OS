@@ -8,12 +8,15 @@ use std::path::Path;
 /// The session the wrapper started, as it describes itself to its child processes.
 struct Session {
     agent: String,
+    account: Option<String>,
     project: String,
 }
 
 fn session() -> Option<Session> {
+    let agent = std::env::var("RAIOS_WRAPPER_AGENT").ok()?;
     Some(Session {
-        agent: std::env::var("RAIOS_WRAPPER_AGENT").ok()?,
+        account: raios_core::db::handoff_account(&agent),
+        agent,
         project: std::env::var("RAIOS_WRAPPER_PROJECT_PATH").ok()?,
     })
 }
@@ -58,9 +61,13 @@ fn one_line(text: &str, max: usize) -> String {
 }
 
 fn notice(conn: &Connection, session: &Session, notes: &Path) -> Option<String> {
-    let ctx =
-        raios_core::db::cp_take_pending_handoff_for_path(conn, &session.project, &session.agent)
-            .ok()??;
+    let ctx = raios_core::db::cp_take_pending_handoff_for_account(
+        conn,
+        &session.project,
+        &session.agent,
+        session.account.as_deref(),
+    )
+    .ok()??;
     let id = &ctx.approval_id;
     std::fs::File::create_new(notes.join(format!("handoff-seen-{id}"))).ok()?;
     let goal = ctx
@@ -87,9 +94,13 @@ fn notice(conn: &Connection, session: &Session, notes: &Path) -> Option<String> 
 fn take(conn: &Connection, session: &Session, id: &str) -> anyhow::Result<String> {
     // Immediate: of two sessions racing, the second sees the first one's delivery.
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    let ctx =
-        raios_core::db::cp_take_pending_handoff_for_path(&tx, &session.project, &session.agent)?
-            .filter(|ctx| ctx.approval_id == id);
+    let ctx = raios_core::db::cp_take_pending_handoff_for_account(
+        &tx,
+        &session.project,
+        &session.agent,
+        session.account.as_deref(),
+    )?
+    .filter(|ctx| ctx.approval_id == id);
     let Some(ctx) = ctx else {
         bail!("handoff {id} is not waiting for this agent in this project");
     };
@@ -131,6 +142,7 @@ mod tests {
         .unwrap();
         let session = Session {
             agent: "claude_kaira".into(),
+            account: None,
             project: "/repo".into(),
         };
         (conn, session, ids.approval_id)
@@ -156,10 +168,12 @@ mod tests {
         let (conn, session, id) = setup("the work");
         let other_agent = Session {
             agent: "opencode_kaira".into(),
+            account: None,
             project: "/repo".into(),
         };
         let other_project = Session {
             agent: "claude_kaira".into(),
+            account: None,
             project: "/elsewhere".into(),
         };
         assert!(take(&conn, &other_agent, &id).is_err());

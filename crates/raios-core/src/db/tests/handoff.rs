@@ -930,3 +930,40 @@ fn an_owner_approved_handoff_is_not_delivered_after_the_user_closes_it() {
         assert!(!cp_mark_handoff_delivered(&conn, &cached.approval_id, "codex_kaira").unwrap());
     }
 }
+
+#[test]
+fn an_account_handoff_reaches_only_that_account_and_replaces_only_its_own() {
+    let conn = in_memory();
+    let send = |account: Option<&str>, msg: &str| {
+        create_handoff_workflow_for_account(
+            &conn,
+            HandoffWorkflowInput {
+                project_path: "/repo",
+                from_agent: "claude_kaira",
+                to_agent: "claude_kaira",
+                status: "SUCCESS",
+                msg,
+                diff_stat: None,
+                report: None,
+            },
+            account,
+            Some("sender"),
+        )
+        .unwrap()
+    };
+    let waiting = |account: &str| {
+        cp_take_pending_handoff_for_account(&conn, "/repo", "claude_kaira", Some(account))
+            .unwrap()
+            .map(|ctx| ctx.context_summary)
+    };
+
+    send(Some("work"), "for work");
+    send(Some("default"), "for default");
+    assert_eq!(waiting("work").as_deref(), Some("for work"));
+    assert_eq!(waiting("default").as_deref(), Some("for default"));
+    assert_eq!(waiting("sender"), None);
+
+    send(Some("work"), "newer work");
+    assert_eq!(waiting("work").as_deref(), Some("newer work"));
+    assert_eq!(waiting("default").as_deref(), Some("for default"));
+}

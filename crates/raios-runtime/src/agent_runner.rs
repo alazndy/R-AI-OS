@@ -111,7 +111,13 @@ fn pending_handoff_for_project(
     project_path: &str,
     identity: &str,
 ) -> rusqlite::Result<Option<raios_core::control_plane::HandoffContext>> {
-    raios_core::db::cp_take_pending_handoff_for_path(conn, project_path, identity)
+    let account = raios_core::db::handoff_account(identity);
+    raios_core::db::cp_take_pending_handoff_for_account(
+        conn,
+        project_path,
+        identity,
+        account.as_deref(),
+    )
 }
 
 /// Explicit wrapper decision; Auto asks only when attached to an interactive TTY.
