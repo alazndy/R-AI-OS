@@ -50,7 +50,7 @@ Ask the user: take, reject, or leave it. Run `raios handoffs take <id>` only aft
 
 ## Message template
 
-Under 150 words. Point to files. Do not paste diffs, logs, or file content.
+No length limit. Point to files. Do not paste diffs, logs, or file content.
 
 ```
 GOAL:    one sentence
