@@ -1,0 +1,7 @@
+{
+  "name": "raios-inbox",
+  "version": "0.1.0",
+  "description": "Handoff inbox and send field for the current project",
+  "types": "./types/index.d.ts",
+  "license": "AGPL-3.0"
+}
