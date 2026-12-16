@@ -11,6 +11,7 @@ mod ext;
 mod factory;
 mod git;
 mod handoff;
+mod handoff_hook;
 mod health;
 mod hub;
 mod instinct;

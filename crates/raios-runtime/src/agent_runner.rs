@@ -224,6 +224,12 @@ pub fn run_agent_with_session_labels(
         print_handover_banner(block);
     }
 
+    // Captured before the decision: a deferred handoff must not be offered again by the hook.
+    #[cfg(unix)]
+    let offered_handoff = pending_handoff
+        .as_ref()
+        .map(|(_, _, ctx, _)| ctx.approval_id.clone());
+
     resolve_handoff_decision(&mut pending_handoff, &mut handover_block, handoff_action)?;
 
     let (mut cmd, native_id) = build_agent_command(
@@ -256,12 +262,18 @@ pub fn run_agent_with_session_labels(
         // This opaque ID is scoped by cp_record_wrapper_memory_note to the
         // still-running child session and its registered project.
         cmd.env("RAIOS_WRAPPER_RUN_ID", run_id);
+        if let Some(identity) = canonical_agent_identity(agent) {
+            cmd.env("RAIOS_WRAPPER_AGENT", identity);
+        }
         if let Some(dir) = &project_dir {
             cmd.env("RAIOS_WRAPPER_PROJECT_PATH", dir);
         }
         #[cfg(unix)]
         if let Some(ipc) = &wrapper_note_ipc {
             cmd.env("RAIOS_WRAPPER_NOTE_DIR", &ipc.dir);
+            if let Some(id) = &offered_handoff {
+                let _ = std::fs::File::create(ipc.dir.join(format!("handoff-seen-{id}")));
+            }
         }
     }
     // From here on the CLAUDE.md block and the note socket are released by `cleanup`, whichever

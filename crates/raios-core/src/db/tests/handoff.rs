@@ -892,3 +892,41 @@ fn pending_approvals_carry_project_agents_and_revision() {
         Some(2)
     );
 }
+
+#[test]
+fn an_owner_approved_handoff_is_not_delivered_after_the_user_closes_it() {
+    for remove in [true, false] {
+        let conn = in_memory();
+        let ids = create_handoff_workflow(
+            &conn,
+            HandoffWorkflowInput {
+                project_path: "/repo",
+                from_agent: "claude_kaira",
+                to_agent: "codex_kaira",
+                status: "SUCCESS",
+                msg: "old work",
+                diff_stat: None,
+                report: None,
+            },
+        )
+        .unwrap();
+        assert!(cp_approve_handoff_by_owner(
+            &conn,
+            &ids.approval_id,
+            "local_control_owner",
+            "local_control_owner"
+        )
+        .unwrap());
+        // The context a wrapper read before the user closed the handoff.
+        let cached = cp_take_pending_handoff(&conn, None, "codex_kaira")
+            .unwrap()
+            .unwrap();
+
+        cp_manage_handoff(&conn, &ids.approval_id, remove).unwrap();
+
+        assert!(cp_take_pending_handoff(&conn, None, "codex_kaira")
+            .unwrap()
+            .is_none());
+        assert!(!cp_mark_handoff_delivered(&conn, &cached.approval_id, "codex_kaira").unwrap());
+    }
+}
