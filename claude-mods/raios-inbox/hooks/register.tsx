@@ -7,8 +7,8 @@ import type { Inbox, Item } from '../types'
 const AGENTS = { codex: 'codex', opencode: 'opencode', agy: 'antigravity' }
 const inbox = atom(
   { plugin: 'raios-inbox', key: 'inbox' } as const,
-  { isOpen: false, items: [], to: 'codex', agents: [], note: '', sent: 0 } as Inbox,
-  { shape: 'inbox-3' },
+  { isOpen: false, mine: [], items: [], to: 'codex', agents: [], note: '', sent: 0 } as Inbox,
+  { shape: 'inbox-4' },
 )
 
 // The same naming as raios: ~/.claude is `default`, ~/.claude-work is `work`.
@@ -61,9 +61,22 @@ type Row = {
   message: string
 }
 
-// The sender itself (agent and account) is left out.
+// Our two accounts by the names we type; any other shows as `claude:<name>`.
+const NAMES: Record<string, string> = {
+  'claude:ancyra': '🟥 a-claude',
+  'claude:default': '🟧 p-claude',
+  codex: '🤖 codex',
+  opencode: '🧩 opencode',
+  antigravity: '🚀 agy',
+}
+const label = (target: string) => NAMES[target] ?? target
+
+// Every Claude account, its own last: that one reaches another session of it.
+// The other agents leave the sender out.
 async function targets($: EngineInterface, me: string, account: string | undefined) {
-  const claude = (await claudeAccounts($)).filter(a => a !== account).map(a => `claude:${a}`)
+  const claude = (await claudeAccounts($))
+    .sort((a, b) => Number(a === account) - Number(b === account))
+    .map(a => `claude:${a}`)
   // `which` exits non-zero when any one is missing; what it printed still counts.
   const found = (await $.process.run(['which', ...Object.keys(AGENTS)])).stdout.split('\n')
 
@@ -77,6 +90,7 @@ async function targets($: EngineInterface, me: string, account: string | undefin
 async function refresh($: EngineInterface, note = '') {
   let items: Item[] = []
   let agents: string[] = []
+  const { mine } = await read($, inbox)
   try {
     const { me, account, project } = await session($)
     agents = await targets($, me, account)
@@ -85,7 +99,7 @@ async function refresh($: EngineInterface, note = '') {
       // "approved" with a user_status is closed; without one the list cannot tell
       // delivered from owner-approved, so only queued rows are shown.
       .filter(r => r.to_agent === me && r.delivery_status === 'pending' && !r.user_status)
-      .filter(r => !r.account || r.account === account)
+      .filter(r => (!r.account || r.account === account) && !mine.includes(r.id))
       .map(r => ({
         id: r.id,
         from: r.from_agent,
@@ -123,11 +137,12 @@ async function send($: EngineInterface, message: string) {
     const { to } = await read($, inbox)
     const [agent, toAccount] = to.split(':')
     const account = toAccount ? [`--account=${toAccount}`] : []
-    await raios($, ['handoff', `--to=${agent}-kaira`, ...account, '--status=success', `--msg=${message}`, `--project=${project}`], {
+    const sent = await raios($, ['--json', 'handoff', `--to=${agent}-kaira`, ...account, '--status=success', `--msg=${message}`, `--project=${project}`], {
       RAIOS_AGENT_IDENTITY: me,
     })
-    await update($, inbox, s => ({ ...s, sent: s.sent + 1 }))
-    await refresh($, `${to} için sıraya alındı.`)
+    const { approval_id } = JSON.parse(sent) as { approval_id: string }
+    await update($, inbox, s => ({ ...s, sent: s.sent + 1, mine: [...s.mine, approval_id] }))
+    await refresh($, `✅ ${label(to)} için sıraya alındı.`)
   } catch (error) {
     await refresh($, String(error))
   }
@@ -158,26 +173,26 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" borderStyle="round" borderColor="suggestion" paddingX={1}>
         <Box gap={1}>
-          <Text bold color="suggestion">✉ Handoff</Text>
+          <Text bold color="suggestion">📬 Handoff</Text>
           <Text dimColor>{project.split('/').pop()}</Text>
           {s.items.length > 0 ? (
-            <Text color="warning">● {s.items.length} bekliyor</Text>
+            <Text color="warning">🔔 {s.items.length} bekliyor</Text>
           ) : (
             <Text dimColor>· gelen yok</Text>
           )}
           <Box flexGrow={1} />
-          <Button key="refresh" plain onPress={() => refresh($)}>↻ Yenile</Button>
+          <Button key="refresh" plain onPress={() => refresh($)}>🔄 Yenile</Button>
           <Button key="close" plain onPress={() => update($, inbox, old => ({ ...old, isOpen: false }))}>✕</Button>
         </Box>
         {s.items.map(item => (
           <Box key={item.id} gap={1}>
-            <Text color="warning">▸ {short(item.from)}</Text>
+            <Text color="warning">📨 {short(item.from)}</Text>
             <Text wrap="truncate-end">{item.goal}</Text>
             <Box flexGrow={1} />
             {isWrapped && (
-              <Button key={`take-${item.id}`} variant="primary" onPress={() => take($, item.id)}>✓ Al</Button>
+              <Button key={`take-${item.id}`} variant="primary" onPress={() => take($, item.id)}>✅ Al</Button>
             )}
-            <Button key={`reject-${item.id}`} onPress={() => reject($, item.id)}>✗ Reddet</Button>
+            <Button key={`reject-${item.id}`} onPress={() => reject($, item.id)}>🗑 Reddet</Button>
           </Box>
         ))}
         <Box gap={2} flexWrap="wrap">
@@ -185,14 +200,14 @@ export const register: Register = on => {
           {s.agents.map(a => (
             <Button key={`to-${a}`} plain onPress={() => update($, inbox, old => ({ ...old, to: a }))}>
               <Text color={s.to === a ? 'success' : 'inactive'} bold={s.to === a}>
-                {s.to === a ? '●' : '○'} {a}
+                {s.to === a ? '●' : '○'} {label(a)}
               </Text>
             </Button>
           ))}
         </Box>
         <Input
           key={`message-${s.sent}`}
-          placeholder={`${s.to} için mesaj, Enter ile gönder`}
+          placeholder={`✏️ ${label(s.to)} için mesaj, Enter ile gönder`}
           submitLabel="gönder"
           onSubmit={text => send($, text)}
         />

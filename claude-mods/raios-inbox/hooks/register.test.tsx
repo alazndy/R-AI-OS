@@ -13,7 +13,7 @@ test('lists a waiting handoff and sends a message', async ($, on) => {
   on('process.run', (_, e) => {
     calls.push([...e.argv])
 
-    return { value: { exitCode: 0, stdout: e.argv[0] === 'find' ? '/h/.claude/settings.json\n/h/.claude-work/settings.json\n' : e.argv[0] === 'which' ? '/bin/codex\n' : e.argv.includes('list') ? JSON.stringify([row]) : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    return { value: { exitCode: 0, stdout: e.argv[0] === 'find' ? '/h/.claude/settings.json\n/h/.claude-work/settings.json\n' : e.argv[0] === 'which' ? '/bin/codex\n' : e.argv.includes('list') ? JSON.stringify([row]) : e.argv.includes('handoff') ? '{"approval_id":"h2"}' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
 
   await $.session.start({ cwd: '/p/app', surface: 'terminal', isInteractive: true })
@@ -21,10 +21,11 @@ test('lists a waiting handoff and sends a message', async ($, on) => {
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /fix it/ })).toBeDefined()
 
-  // The other account and the installed agent, never oneself.
-  expect(await ui.find({ type: 'Button', text: /claude:default/ })).toBeDefined()
+  // Both accounts and the installed agent; codex's absent peers are not listed.
+  expect(await ui.find({ type: 'Button', text: /p-claude/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /a-claude|claude:work/ })).toBeDefined()
   expect(await ui.find({ type: 'Button', text: /codex/ })).toBeDefined()
-  expect(await ui.find({ type: 'Button', text: /opencode|claude:work/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', text: /opencode/ })).toBeUndefined()
 
   await ui.press({ key: 'to-claude:default' })
   await ui.input({ key: 'message-0', text: '-n hello', kind: 'submit' })

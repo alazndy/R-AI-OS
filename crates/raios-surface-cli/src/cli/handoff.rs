@@ -177,17 +177,9 @@ fn resolve_report(msg: Option<String>, report_path: Option<PathBuf>) -> HandoffR
 }
 
 /// An account that no session runs under would leave the handoff queued forever.
-fn check_account(
-    account: &str,
-    to_agent: &str,
-    from_agent: &str,
-    from_account: Option<&str>,
-) -> Result<(), String> {
+fn check_account(account: &str, to_agent: &str) -> Result<(), String> {
     if to_agent != "claude_kaira" {
         return Err("--account applies to claude-kaira only".into());
-    }
-    if from_agent == to_agent && from_account == Some(account) {
-        return Err("that is this session's own account".into());
     }
     let dir = match account {
         "default" => ".claude".to_string(),
@@ -231,8 +223,7 @@ pub(super) fn cmd_handoff(
     let status_str = status.as_str();
     let from_account = raios_core::db::handoff_account(&from_agent);
     if let Some(account) = &account {
-        if let Err(problem) = check_account(account, to_agent, &from_agent, from_account.as_deref())
-        {
+        if let Err(problem) = check_account(account, to_agent) {
             eprintln!("Handoff failed: {problem}");
             std::process::exit(1);
         }
@@ -284,6 +275,15 @@ pub(super) fn cmd_handoff(
             std::process::exit(1);
         }
     };
+
+    // Addressed to the sender's own account, it is meant for another session of it:
+    // this one's hook must not offer it back.
+    if from_agent == to_agent && account.is_some() && account == from_account {
+        if let Some(notes) = std::env::var_os("RAIOS_WRAPPER_NOTE_DIR") {
+            let marker = Path::new(&notes).join(format!("handoff-seen-{}", ids.approval_id));
+            let _ = std::fs::File::create(marker);
+        }
+    }
 
     // MemPalace cross-wing tunneling is an MCP-only capability (mempalace_create_tunnel) —
     // the mempalace CLI has no equivalent subcommand, and raios is not an MCP client. The
