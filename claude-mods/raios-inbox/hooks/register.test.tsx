@@ -8,7 +8,7 @@ test('lists a waiting handoff and sends a message', async ($, on) => {
   const calls: string[][] = []
   on('command.register', () => ({ value: { command: 'inbox' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  const env: Record<string, string> = { RAIOS_WRAPPER_AGENT: 'claude_kaira', RAIOS_WRAPPER_PROJECT_PATH: '/p/app', CLAUDE_CONFIG_DIR: '/h/.claude-work', HOME: '/h' }
+  const env: Record<string, string> = { RAIOS_WRAPPER_AGENT: 'claude_kaira', RAIOS_WRAPPER_PROJECT_PATH: '/p/app', CLAUDE_CONFIG_DIR: '/h/.claude-work', HOME: '/h', TMUX_PANE: '%1' }
   on('env.get', (_, e) => ({ value: env[e.name] }))
   on('process.run', (_, e) => {
     calls.push([...e.argv])
@@ -29,5 +29,7 @@ test('lists a waiting handoff and sends a message', async ($, on) => {
   await ui.press({ key: 'to-claude:default' })
   await ui.input({ key: 'message-0', text: '-n hello', kind: 'submit' })
   expect(calls.some(c => c.includes('--msg=-n hello') && c.includes('--to=claude-kaira') && c.includes('--account=default'))).toBe(true)
+  await ui.press({ key: 'open' })
+  expect(calls.some(c => c[1] === 'send-keys' && c.includes('CLAUDE_CONFIG_DIR=$HOME/.claude raios run claude'))).toBe(true)
   await ui.unmount()
 })

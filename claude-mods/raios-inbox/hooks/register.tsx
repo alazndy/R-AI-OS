@@ -149,6 +149,41 @@ async function send($: EngineInterface, message: string) {
   }
 }
 
+// What to type in a shell to start a target. `$HOME` stays literal: the shell expands it,
+// and the tmux tab color rule matches on the `CLAUDE_CONFIG_DIR=…` prefix.
+function startCommand(target: string) {
+  const [agent, account] = target.split(':')
+  if (account === undefined) return `raios run ${agent === 'antigravity' ? 'agy' : agent}`
+  // The name comes from a directory name and is typed into a shell.
+  if (!/^[A-Za-z0-9_-]+$/.test(account)) throw new Error(`bad account name: ${account}`)
+  const dir = account === 'default' ? '.claude' : `.claude-${account}`
+
+  return `CLAUDE_CONFIG_DIR=$HOME/${dir} raios run claude`
+}
+
+async function tmux($: EngineInterface, args: string[]) {
+  const ran = await $.process.run(['tmux', ...args])
+  if (ran.exitCode !== 0) throw new Error(ran.stderr.trim().slice(0, 200) || 'tmux failed')
+
+  return ran.stdout.trim()
+}
+
+// A shell pane beside this one, so it stays open after the agent exits.
+async function open($: EngineInterface) {
+  try {
+    const { project } = await session($)
+    const { to } = await read($, inbox)
+    const command = startCommand(to)
+    const here = (await $.env.get('TMUX_PANE')) ?? ''
+    const pane = await tmux($, ['split-window', '-h', '-t', here, '-c', project, '-P', '-F', '#{pane_id}'])
+    await tmux($, ['send-keys', '-t', pane, '-l', command])
+    await tmux($, ['send-keys', '-t', pane, 'Enter'])
+    await refresh($, `${look(to).name} yan panelde açılıyor.`)
+  } catch (error) {
+    await refresh($, String(error))
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'inbox', description: 'Handoff inbox of this project' })
@@ -171,6 +206,7 @@ export const register: Register = on => {
     if (!s.isOpen || e.props.hasSurvey) return next(e)
     const { Box, Text, Button, Input } = $.ui.resolve(e)
     const { isWrapped } = await session($)
+    const isInTmux = (await $.env.get('TMUX_PANE')) !== undefined
     const short = (name: string) => name.replace(/_kaira$/, '')
 
     return (
@@ -188,6 +224,9 @@ export const register: Register = on => {
           <Box flexGrow={1} />
           {s.note !== '' && <Text dimColor>{s.note}</Text>}
           {s.items.length > 0 && <Text color="warning">● {s.items.length}</Text>}
+          {isInTmux && s.to !== '' && (
+            <Button key="open" plain onPress={() => open($)}>⊞ aç</Button>
+          )}
           <Button key="refresh" plain onPress={() => refresh($)}>↻</Button>
           <Button key="close" plain onPress={() => update($, inbox, old => ({ ...old, isOpen: false }))}>✕</Button>
         </Box>
