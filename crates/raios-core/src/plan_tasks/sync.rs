@@ -899,6 +899,7 @@ mod tests {
         assert_eq!(left, wt_src);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_plan_pointing_outside_a_plan_directory_is_never_imported_or_rewritten() {
         let (mut c, d) = (db(), tempfile::tempdir().unwrap());
