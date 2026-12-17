@@ -65,7 +65,10 @@ pub fn import_if_trackable(
     if tracked_twin(conn, path).is_some() {
         return Ok(None);
     }
-    let in_specs = path.to_string_lossy().contains("/specs/");
+    let in_specs = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .contains("/specs/");
     if in_specs && !parse_plan(&std::fs::read_to_string(path)?).has_checkboxes {
         return Ok(None);
     }
