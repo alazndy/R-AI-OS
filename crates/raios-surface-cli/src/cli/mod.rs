@@ -28,6 +28,7 @@ mod steer;
 mod swarm;
 mod systemd_user;
 mod task_update;
+mod tasks;
 mod trace;
 mod update_check;
 mod version;
@@ -269,6 +270,12 @@ pub fn run(cli: Cli) {
                 std::process::exit(1);
             }
         }
+        Commands::Tasks { command } => {
+            if let Err(error) = tasks::cmd_tasks(command, cli.json) {
+                eprintln!("Task command failed: {error}");
+                std::process::exit(1);
+            }
+        }
         Commands::Steer { agent_id, message } => steer::cmd_steer(agent_id, message, cli.json),
         Commands::Bootstrap { dry_run, yes } => new::cmd_bootstrap(&cfg.bootstrap, dry_run, yes),
         Commands::VersionBump {
@@ -322,7 +329,21 @@ pub fn run(cli: Cli) {
         Commands::PinStatus => security::cmd_pin_status(cli.json),
         Commands::Quarantine { action } => security::cmd_quarantine(action, cli.json),
         Commands::Secret { action } => security::cmd_secret(action, cli.json),
-        Commands::TaskUpdate { id, status } => cmd_task_update(&id, &status, cli.json),
+        Commands::TaskUpdate {
+            id,
+            status,
+            summary,
+        } => {
+            if !tasks::try_plan_update(&id, &status, summary.as_deref(), cli.json) {
+                cmd_task_update(&id, &status, cli.json)
+            }
+        }
+        Commands::Plan { command } => {
+            if let Err(error) = tasks::cmd_plan(command, cli.json) {
+                eprintln!("Plan command failed: {error}");
+                std::process::exit(1);
+            }
+        }
         Commands::Cron { action } => cron::cmd_cron(action, cli.json),
         Commands::AgentWrapper { action } => {
             let a = match action {

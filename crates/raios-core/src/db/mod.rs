@@ -31,6 +31,7 @@ pub mod wf_handoff_receipt;
 pub mod wf_session_resume;
 pub mod wf_sessions;
 pub mod wf_swarm;
+pub mod wf_task_claims;
 pub mod wf_task_graph;
 pub mod workspace;
 
@@ -63,6 +64,7 @@ pub use wf_handoff_receipt::*;
 pub use wf_session_resume::*;
 pub use wf_sessions::*;
 pub use wf_swarm::*;
+pub use wf_task_claims::*;
 pub use wf_task_graph::*;
 pub use workspace::*;
 

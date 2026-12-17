@@ -2769,6 +2769,7 @@ dependencies = [
  "dirs 5.0.1",
  "fd-lock",
  "getrandom 0.4.2",
+ "raios-contracts",
  "regex",
  "regex-lite",
  "rusqlite",

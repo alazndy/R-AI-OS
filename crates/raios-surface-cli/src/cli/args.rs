@@ -42,6 +42,57 @@ pub enum HandoffsCmd {
 }
 
 #[derive(Subcommand)]
+pub enum PlanCmd {
+    /// Import a plan or spec markdown file as tasks. Safe to repeat.
+    Import { file: String },
+}
+
+#[derive(Subcommand)]
+pub enum TasksCmd {
+    /// List ready tasks, best first.
+    Next {
+        /// Project name or absolute directory.
+        #[arg(short, long)]
+        project: Option<String>,
+    },
+    /// Take a ready task atomically. Without an id, take the best ready task.
+    Claim {
+        id: Option<String>,
+        /// Record the claim as a subagent of the current session.
+        #[arg(long)]
+        subagent: bool,
+    },
+    /// Create a real task for unplanned work.
+    Add {
+        title: String,
+        /// Move the current run's work onto the new task.
+        #[arg(long)]
+        attach: bool,
+    },
+    /// Show open tasks as a tree. Unplanned work is marked.
+    List {
+        #[arg(short, long)]
+        project: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Give a task back to ready at once.
+    Release { id: String },
+    /// Hand a ready task to another session or subagent.
+    Dispatch {
+        id: String,
+        #[arg(long)]
+        agent: Option<String>,
+        /// `session` (default) or `subagent`.
+        #[arg(long = "as", default_value = "session")]
+        target: String,
+        /// Run in an isolated git worktree through `raios swarm`.
+        #[arg(long)]
+        worktree: bool,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum InstinctCmd {
     /// Add a rule manually to global instincts + project memory.md
     Add {
@@ -323,6 +374,16 @@ pub enum Commands {
         #[command(subcommand)]
         command: HandoffsCmd,
     },
+    /// Import plan files as tasks.
+    Plan {
+        #[command(subcommand)]
+        command: PlanCmd,
+    },
+    /// Track plan tasks: take ready work, add unplanned work, dispatch to other agents.
+    Tasks {
+        #[command(subcommand)]
+        command: TasksCmd,
+    },
     /// Inject a message into a currently-running, daemon-spawned agent
     /// session (best-effort — does not know if the target is mid-turn).
     Steer {
@@ -470,6 +531,9 @@ pub enum Commands {
         /// New status: pending | in_progress | completed | cancelled
         #[arg(long)]
         status: String,
+        /// What was done. Stored for plan tasks and shown to the tasks that depend on this one.
+        #[arg(long)]
+        summary: Option<String>,
     },
     /// Manage autonomous scheduled agent jobs
     Cron {

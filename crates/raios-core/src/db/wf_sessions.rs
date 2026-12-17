@@ -188,6 +188,23 @@ pub fn cp_finish_wrapper_session(
          WHERE id=?5",
         params![run_status, now, exit_reason, summary, run_id],
     )?;
+    // Task and subagent runs belong to this session. Close them with it so the release rule
+    // (cp_task_release_expired) can give their tasks back after the grace period.
+    conn.execute(
+        "UPDATE cp_agent_runs
+         SET status=?1, ended_at=?2, exit_reason=?3
+         WHERE root_run_id=?4 AND status='running'",
+        params![
+            if success { "cancelled" } else { "failed" },
+            now,
+            if success {
+                "session_ended"
+            } else {
+                "session_interrupted"
+            },
+            run_id
+        ],
+    )?;
 
     crate::security::record_audit_event(conn, "wrapper_session_finished", "raios_wrapper", &serde_json::json!({"run_id":run_id,"task_id":task_id,"success":success,"reason":exit_reason}).to_string())
         .map_err(|e| invalid_wrapper_note(&e.to_string()))?;
