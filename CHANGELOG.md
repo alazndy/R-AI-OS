@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+- A handoff can reach a running Claude Code session: `raios handoffs hook` and `raios handoffs take <id>`.
+- `raios handoff --to claude-kaira --account <name>` addresses one Claude account.
+- With the hook installed, an interactive Claude session no longer asks about a handoff at start.
+- New Claude Code mod `raios-inbox`: handoff inbox above the prompt, with send and open-in-tmux buttons.
+- New OpenCode plugin `raios-inbox`: `/inbox` dialog and a toast for a waiting handoff.
+- `get_inbox` shows the current project only (`all_projects: true` for all).
+- Fixed: a removed or completed handoff that the owner had approved was still delivered.
+
 ## Unreleased
 
 - **Plan tasks:** `raios plan import <file.md>` turns a plan or spec markdown file into tasks. A heading with checkboxes is a task and its checkboxes are sub-tasks. Items run in file order; `(parallel)` and `(after: 1, 3)` change that; `(agent: codex)` and a `files:` line add hints. `raios tasks next|claim|add|list|release` lets a session or subagent take ready work (one running run per task), and `raios task-update <id> --status completed --summary "..."` now handles plan tasks: it refuses a task that is not ready, names the blockers, writes the `[x]`/`[~]` marker back to the file and passes the summary to the tasks that depend on it. A session that dies keeps its tasks for `RAIOS_TASK_GRACE_MINUTES` (default 15), then the daemon gives them back. New tables/columns: `cp_task_deps`, `cp_task_list_items.item_key`, `cp_tasks.kind`, `cp_agent_runs.root_run_id` and `parent_run_id`. `raios task "<description>"` and old tasks are unchanged. The daemon imports `docs/superpowers/plans/*.md` of registered projects at start and whenever the file changes; design documents in `specs/` are imported only when they contain checkboxes. The Claude session block in `~/.claude/CLAUDE.md` now names the task commands, and `raios tasks list` shows running sessions that have claimed no task as unplanned work. `raios tasks dispatch <id> [--agent claude|codex|opencode|agy] [--as session|subagent] [--dry-run]` hands a ready task to a new session (a tmux window when inside tmux, otherwise the command line to run) or prints the prompt for a subagent; the receiver claims the task itself. With `--worktree` the session runs in an isolated git worktree made by the swarm code; `raios swarm approve` or `reject` then only merges or discards the branch and never changes the task. The daemon imports only plans no older than `RAIOS_PLAN_IMPORT_DAYS` (default 14) when it starts, judged by the older of the file date and the date in the file name. `raios plan prune [--older-than-days N] [--apply]` removes never-started tasks of old plans nobody worked on (it only shows them without `--apply`).

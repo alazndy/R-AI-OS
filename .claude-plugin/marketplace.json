@@ -1,0 +1,13 @@
+{
+  "name": "raios",
+  "owner": {
+    "name": "alazndy"
+  },
+  "plugins": [
+    {
+      "name": "raios-inbox",
+      "source": "./claude-mods/raios-inbox",
+      "description": "Handoff inbox and send field for the current project"
+    }
+  ]
+}
