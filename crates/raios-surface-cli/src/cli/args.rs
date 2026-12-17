@@ -45,6 +45,15 @@ pub enum HandoffsCmd {
 pub enum PlanCmd {
     /// Import a plan or spec markdown file as tasks. Safe to repeat.
     Import { file: String },
+    /// Remove never-started tasks of plan files that have not changed for a while.
+    /// Shows what would go; nothing is deleted without `--apply`.
+    Prune {
+        /// A plan file counts as stale when it is older than this many days (or gone).
+        #[arg(long, default_value_t = 14)]
+        older_than_days: u64,
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 #[derive(Subcommand)]

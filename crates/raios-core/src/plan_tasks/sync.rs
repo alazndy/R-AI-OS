@@ -64,6 +64,91 @@ pub fn import_if_trackable(
     import_plan(conn, path).map(Some)
 }
 
+/// What `prune_stale` found or removed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PruneReport {
+    /// Plan files that count as stale.
+    pub files: u32,
+    /// Tasks of those files that were never started.
+    pub tasks: u32,
+}
+
+/// Age of a plan in days: the older of its file date and the date in its name
+/// (`2026-08-17-foo.md`). The file date alone is not enough: a checkout or a new git
+/// worktree makes every file look new.
+pub fn plan_age_days(path: &Path) -> Option<u64> {
+    let by_mtime = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|d| d.as_secs() / 86_400);
+    let by_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.get(..10))
+        .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        .map(|d| (chrono::Local::now().date_naive() - d).num_days().max(0) as u64);
+    match (by_mtime, by_name) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Remove the tasks of plans that were never started and are old (or whose file is gone).
+/// A plan with any task past `queued`/`ready`, or with any run, is left whole: someone
+/// worked on it. The file stays; `raios plan import <file>` brings the tasks back.
+/// With `apply` false nothing is deleted.
+pub fn prune_stale(
+    conn: &mut Connection,
+    older_than_days: u64,
+    apply: bool,
+) -> Result<PruneReport> {
+    let sources: Vec<String> = {
+        let mut st = conn.prepare(
+            "SELECT DISTINCT source_path FROM cp_task_list_items WHERE source_kind = 'plan_file'",
+        )?;
+        let v = st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        v
+    };
+    let mut report = PruneReport::default();
+    let tx = conn.transaction()?;
+    for source in sources {
+        if plan_age_days(Path::new(&source)).is_some_and(|age| age < older_than_days) {
+            continue;
+        }
+        let worked_on: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM cp_task_list_items li JOIN cp_tasks t ON t.id = li.task_id
+             WHERE li.source_path = ?1
+               AND (t.status NOT IN ('queued','ready','pending')
+                    OR EXISTS (SELECT 1 FROM cp_agent_runs r WHERE r.task_id = t.id))",
+            params![source],
+            |r| r.get(0),
+        )?;
+        if worked_on > 0 {
+            continue;
+        }
+        let ids: Vec<String> = {
+            let mut st =
+                tx.prepare("SELECT task_id FROM cp_task_list_items WHERE source_path = ?1")?;
+            let v = st
+                .query_map(params![source], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            v
+        };
+        report.files += 1;
+        report.tasks += ids.len() as u32;
+        if apply {
+            for id in &ids {
+                tx.execute("DELETE FROM cp_tasks WHERE id = ?1", params![id])?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(report)
+}
+
 /// Import or refresh one plan file. Idempotent: the key is `(source_path, item_key)`.
 ///
 /// File to database only. A task changed in the database stays as it is until its marker is
@@ -526,6 +611,53 @@ mod tests {
             .query_row("SELECT count(*) FROM cp_tasks", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 3); // One, Work, x
+    }
+
+    #[test]
+    fn prune_removes_only_old_plans_nobody_worked_on() {
+        let (mut c, d) = (db(), tempfile::tempdir().unwrap());
+        let started = d.path().join("started.md");
+        let idle = d.path().join("idle.md");
+        let named = d.path().join("2020-01-02-old-name.md");
+        std::fs::write(&started, P).unwrap();
+        std::fs::write(&idle, "# I\n## X\n- [ ] x1\n").unwrap();
+        std::fs::write(&named, "# N\n## Y\n- [ ] y1\n").unwrap();
+        for f in [&started, &idle, &named] {
+            import_plan(&mut c, f).unwrap();
+        }
+        c.execute(
+            "UPDATE cp_tasks SET status='in_progress' WHERE title='a1'",
+            [],
+        )
+        .unwrap();
+        // everything is new by file date: only the plan with an old date in its name is stale
+        assert_eq!(
+            prune_stale(&mut c, 14, false).unwrap(),
+            PruneReport { files: 1, tasks: 2 }
+        );
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86_400);
+        for f in [&started, &idle] {
+            std::fs::File::options()
+                .write(true)
+                .open(f)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        // started.md has a task in progress: kept whole. idle.md and the dated one go.
+        let dry = prune_stale(&mut c, 14, false).unwrap();
+        assert_eq!((dry.files, dry.tasks), (2, 4));
+        let n: i64 = c
+            .query_row("SELECT count(*) FROM cp_tasks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 7 + 2 + 2); // a dry run deletes nothing
+        prune_stale(&mut c, 14, true).unwrap();
+        let left: i64 = c
+            .query_row("SELECT count(*) FROM cp_tasks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 7);
+        assert_eq!(status(&c, "a1"), "in_progress");
+        assert!(plan_age_days(&named).is_some_and(|a| a > 1000));
     }
 
     #[test]

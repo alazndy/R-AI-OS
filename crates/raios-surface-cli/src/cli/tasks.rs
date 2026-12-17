@@ -106,6 +106,25 @@ fn print_tree(nodes: &[TaskNodeDto]) {
 pub(super) fn cmd_plan(command: PlanCmd, json: bool) -> Result<()> {
     let mut conn = raios_core::db::open_db()?;
     match command {
+        PlanCmd::Prune {
+            older_than_days,
+            apply,
+        } => {
+            let r = raios_core::plan_tasks::sync::prune_stale(&mut conn, older_than_days, apply)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            } else if apply {
+                println!(
+                    "Removed {} never-started tasks of {} stale plan files",
+                    r.tasks, r.files
+                );
+            } else {
+                println!(
+                    "Would remove {} never-started tasks of {} stale plan files. Run again with --apply.",
+                    r.tasks, r.files
+                );
+            }
+        }
         PlanCmd::Import { file } => {
             let r =
                 raios_core::plan_tasks::sync::import_plan(&mut conn, std::path::Path::new(&file))?;
@@ -247,6 +266,14 @@ pub(super) fn try_plan_update(id: &str, status: &str, summary: Option<&str>, jso
         .and_then(|w| raios_core::plan_tasks::sync::write_back(&conn, id).map(|_| w));
     match result {
         Ok(warnings) => {
+            if state == TaskState::Completed {
+                let store = raios_runtime::swarm::store::SwarmStore::new(raios_core::db::db_path());
+                if store
+                    .set_status_for_plan_task(id, raios_runtime::swarm::SwarmStatus::AwaitingReview)
+                {
+                    eprintln!("Swarm branch is ready for review: raios swarm list");
+                }
+            }
             for w in warnings {
                 eprintln!("warning: {w}");
             }
@@ -278,13 +305,20 @@ fn sh_quote(s: &str) -> String {
 
 /// First prompt of a session or subagent that takes a task. The task is not claimed here:
 /// the receiver claims it, so the claim stays atomic and one run per task holds.
-fn task_prompt(brief: &TaskBriefDto, subagent: bool) -> String {
+fn task_prompt(brief: &TaskBriefDto, subagent: bool, worktree: Option<(&str, &str)>) -> String {
     let flag = if subagent { " --subagent" } else { "" };
+    let tree = worktree
+        .map(|(branch, swarm_id)| {
+            format!(
+                " You work in an isolated git worktree on branch {branch}: commit your work there. The owner merges it with `raios swarm approve {swarm_id}`."
+            )
+        })
+        .unwrap_or_default();
     format!(
         "Work on task {id}: {title}. First run `raios tasks claim {id}{flag}`; it prints the full \
          brief and the tasks that came before. Do only this task. When it is done, run \
          `raios task-update {id} --status completed --summary \"<what you did>\"`. If you cannot \
-         finish, run `raios tasks release {id}`.",
+         finish, run `raios tasks release {id}`.{tree}",
         id = brief.task_id,
         title = brief.title
     )
@@ -325,8 +359,8 @@ fn dispatch(
     worktree: bool,
     dry_run: bool,
 ) -> Result<()> {
-    if worktree {
-        bail!("`--worktree` is not implemented yet");
+    if worktree && target != "session" {
+        bail!("--worktree needs --as session: a subagent works in its parent's tree");
     }
     if target != "session" && target != "subagent" {
         bail!("--as must be `session` or `subagent`");
@@ -357,7 +391,7 @@ fn dispatch(
     if target == "subagent" {
         println!(
             "Give this to the subagent:\n\n{}",
-            task_prompt(&brief, true)
+            task_prompt(&brief, true, None)
         );
         return Ok(());
     }
@@ -367,14 +401,41 @@ fn dispatch(
     let Some(agent) = canonical_agent(&wanted).map(str::to_string) else {
         bail!("unknown agent `{wanted}`; use claude, codex, opencode or agy");
     };
-    let project_path: Option<String> = conn
+    let project: Option<(String, String)> = conn
         .query_row(
-            "SELECT p.path FROM cp_tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = ?1",
+            "SELECT p.name, p.path FROM cp_tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = ?1",
             [id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let cmd = session_command(&agent, project_path.as_deref(), &task_prompt(&brief, false));
+    let mut project_path = project.as_ref().map(|(_, p)| p.clone());
+    let mut tree: Option<(String, String)> = None; // (branch, swarm id)
+    if worktree {
+        let Some((name, path)) = &project else {
+            bail!("task {id} has no registered project; a worktree needs one");
+        };
+        if dry_run {
+            tree = Some(("swarm/<new>".into(), "<new>".into()));
+            project_path = Some("<new worktree>".into());
+        } else {
+            let store = raios_runtime::swarm::store::SwarmStore::new(raios_core::db::db_path());
+            let t = store.create_for_plan_task(
+                name,
+                std::path::Path::new(path),
+                &brief.title,
+                &agent,
+                id,
+            )?;
+            tree = Some((t.branch_name.clone(), t.id.to_string()));
+            project_path = Some(t.worktree_path.to_string_lossy().into_owned());
+        }
+    }
+    let prompt = task_prompt(
+        &brief,
+        false,
+        tree.as_ref().map(|(b, i)| (b.as_str(), i.as_str())),
+    );
+    let cmd = session_command(&agent, project_path.as_deref(), &prompt);
     let line = cmd
         .iter()
         .map(|w| sh_quote(w))
@@ -422,10 +483,12 @@ mod tests {
 
     #[test]
     fn the_prompt_makes_the_receiver_claim_and_does_not_claim_for_it() {
-        let p = task_prompt(&brief(), false);
+        let p = task_prompt(&brief(), false, None);
         assert!(p.contains("raios tasks claim t1`"));
-        assert!(task_prompt(&brief(), true).contains("raios tasks claim t1 --subagent`"));
+        assert!(task_prompt(&brief(), true, None).contains("raios tasks claim t1 --subagent`"));
         assert!(p.contains("raios task-update t1 --status completed"));
+        let w = task_prompt(&brief(), false, Some(("swarm/ab-x", "sid")));
+        assert!(w.contains("branch swarm/ab-x") && w.contains("raios swarm approve sid"));
     }
 
     #[test]

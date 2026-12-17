@@ -3,7 +3,7 @@
 //! See docs/superpowers/specs/2026-12-17-task-tracking-design.md.
 
 use super::state::DaemonState;
-use raios_core::plan_tasks::sync::{import_if_trackable, PLAN_DIRS};
+use raios_core::plan_tasks::sync::{import_if_trackable, plan_age_days, PLAN_DIRS};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
@@ -25,13 +25,25 @@ fn import_blocking(path: PathBuf) {
     }
 }
 
+/// At start only plans no older than this many days (the older of file date and the date in the name) are imported (`RAIOS_PLAN_IMPORT_DAYS`,
+/// default 14). Older plans are history: their boxes were never ticked, so importing them
+/// would offer finished work to agents. `raios plan import <file>` still takes any file.
+fn recent_days() -> u64 {
+    std::env::var("RAIOS_PLAN_IMPORT_DAYS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(14)
+}
+
 fn plan_files(project: &Path) -> Vec<PathBuf> {
+    let days = recent_days();
     PLAN_DIRS
         .iter()
         .filter_map(|d| std::fs::read_dir(project.join(d)).ok())
         .flatten()
         .filter_map(Result::ok)
         .map(|e| e.path())
+        .filter(|p| plan_age_days(p).is_some_and(|age| age < days))
         .collect()
 }
 
