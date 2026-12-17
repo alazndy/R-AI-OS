@@ -61,15 +61,16 @@ type Row = {
   message: string
 }
 
-// Our two accounts by the names we type; any other shows as `claude:<name>`.
-const NAMES: Record<string, string> = {
-  'claude:ancyra': '🟥 a-claude',
-  'claude:default': '🟧 p-claude',
-  codex: '🤖 codex',
-  opencode: '🧩 opencode',
-  antigravity: '🚀 agy',
+// Our two accounts by the names we type and their tmux tab colors; any other shows as `claude:<name>`.
+// Plain symbols: they need no icon font.
+const LOOKS: Record<string, { icon: string; name: string; color?: `#${string}` }> = {
+  'claude:ancyra': { icon: '■', name: 'a-claude', color: '#cb778a' },
+  'claude:default': { icon: '■', name: 'p-claude', color: '#ff9a00' },
+  codex: { icon: '◆', name: 'codex' },
+  opencode: { icon: '◇', name: 'opencode' },
+  antigravity: { icon: '▲', name: 'agy' },
 }
-const label = (target: string) => NAMES[target] ?? target
+const look = (target: string) => LOOKS[target] ?? { icon: '□', name: target, color: undefined }
 
 // Every Claude account, its own last: that one reaches another session of it.
 // The other agents leave the sender out.
@@ -142,7 +143,7 @@ async function send($: EngineInterface, message: string) {
     })
     const { approval_id } = JSON.parse(sent) as { approval_id: string }
     await update($, inbox, s => ({ ...s, sent: s.sent + 1, mine: [...s.mine, approval_id] }))
-    await refresh($, `✅ ${label(to)} için sıraya alındı.`)
+    await refresh($, `✔ ${look(to).name} için sıraya alındı.`)
   } catch (error) {
     await refresh($, String(error))
   }
@@ -175,35 +176,35 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Box gap={1} flexWrap="wrap">
-          <Text bold color="suggestion">📬</Text>
+          <Text bold color="suggestion">✉</Text>
           {s.agents.map(a => (
             <Button key={`to-${a}`} plain onPress={() => update($, inbox, old => ({ ...old, to: a }))}>
-              <Text color={s.to === a ? 'success' : 'inactive'} bold={s.to === a}>
-                {label(a)}
-                {s.to === a ? ' ●' : ''}
+              <Text color={look(a).color}>{look(a).icon} </Text>
+              <Text color={s.to === a ? 'success' : 'inactive'} bold={s.to === a} underline={s.to === a}>
+                {look(a).name}
               </Text>
             </Button>
           ))}
           <Box flexGrow={1} />
           {s.note !== '' && <Text dimColor>{s.note}</Text>}
-          {s.items.length > 0 && <Text color="warning">🔔 {s.items.length}</Text>}
-          <Button key="refresh" plain onPress={() => refresh($)}>🔄</Button>
+          {s.items.length > 0 && <Text color="warning">● {s.items.length}</Text>}
+          <Button key="refresh" plain onPress={() => refresh($)}>↻</Button>
           <Button key="close" plain onPress={() => update($, inbox, old => ({ ...old, isOpen: false }))}>✕</Button>
         </Box>
         {s.items.map(item => (
           <Box key={item.id} gap={1}>
-            <Text color="warning">📨 {short(item.from)}</Text>
+            <Text color="warning">▸ {short(item.from)}</Text>
             <Text wrap="truncate-end">{item.goal}</Text>
             <Box flexGrow={1} />
             {isWrapped && (
-              <Button key={`take-${item.id}`} variant="primary" onPress={() => take($, item.id)}>✅</Button>
+              <Button key={`take-${item.id}`} variant="primary" onPress={() => take($, item.id)}>✔</Button>
             )}
-            <Button key={`reject-${item.id}`} onPress={() => reject($, item.id)}>🗑</Button>
+            <Button key={`reject-${item.id}`} onPress={() => reject($, item.id)}>✖</Button>
           </Box>
         ))}
         <Input
           key={`message-${s.sent}`}
-          placeholder={`✏️ ${label(s.to)} için mesaj, Enter ile gönder`}
+          placeholder={`✎ ${look(s.to).name} için mesaj, Enter ile gönder`}
           submitLabel="gönder"
           onSubmit={text => send($, text)}
         />
