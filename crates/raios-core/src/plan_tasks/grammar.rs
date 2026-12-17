@@ -36,6 +36,8 @@ pub struct ParsedPlan {
     pub items: Vec<PlanItem>,
     /// Lines that could not be read, as `line: reason`.
     pub warnings: Vec<String>,
+    /// The file has at least one checkbox. A design document without any is not a plan.
+    pub has_checkboxes: bool,
 }
 
 struct Raw {
@@ -220,6 +222,7 @@ pub fn parse_plan(text: &str) -> ParsedPlan {
     // A file with any checkbox: only headings that contain one are tasks.
     // A file with none: every heading is a task.
     let any_check = raws.iter().any(|r| !r.is_heading);
+    out.has_checkboxes = any_check;
     let keep: Vec<bool> = raws
         .iter()
         .map(|r| !r.is_heading || r.has_check || !any_check)
@@ -378,6 +381,12 @@ mod tests {
         let t: Vec<_> = p.items.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(t, ["One", "Two"]);
         assert_eq!(p.items[1].after, ["1"]);
+    }
+
+    #[test]
+    fn checkboxes_are_reported() {
+        assert!(parse_plan(PLAN).has_checkboxes);
+        assert!(!parse_plan("# T\n## One\ntext\n").has_checkboxes);
     }
 
     #[test]

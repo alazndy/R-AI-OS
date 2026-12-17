@@ -235,7 +235,8 @@ fn write_marker(path, item_key, state) -> Result<()>   // file side of task-upda
 - **Claim** is `cp_task_claim(root_run_id, task_id, as_subagent)`. A subagent passes `--subagent`, because it inherits the session's environment and cannot be told apart otherwise.
 - **`add --attach`** starts the new task at once with a task run; the root run is not moved.
 - **Grace period** is the environment variable `RAIOS_TASK_GRACE_MINUTES` (default 15), read by the daemon tick.
-- **Not built yet:** hub watcher, `dispatch`, the holder task and the "unplanned work" view of sessions without a task, `raios plan list/show`, resume re-take, the swarm variant for an existing task, the constitution line.
+- **Watcher** is a daemon worker (`daemon/plan_sync.rs`), not `raios-hub`. It imports `plans/*.md` always and `specs/*.md` only when they have checkboxes (a design document without boxes would turn every heading into a task). It scans registered projects at start. No echo guard: importing a file the sync just wrote changes nothing.
+- **Not built yet:** `dispatch`, the holder task and the "unplanned work" view of sessions without a task, `raios plan list/show`, resume re-take, the swarm variant for an existing task, the constitution line.
 
 ## Open points
 

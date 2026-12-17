@@ -36,6 +36,34 @@ pub fn plan_id_for(source_path: &str) -> String {
     format!("planfile:{source_path}")
 }
 
+/// Where plan files live, below a project root.
+pub const PLAN_DIRS: [&str; 2] = ["docs/superpowers/plans", "docs/superpowers/specs"];
+
+/// True for `<project>/docs/superpowers/{plans,specs}/*.md`.
+pub fn is_plan_path(path: &Path) -> bool {
+    let s = path.to_string_lossy().replace('\\', "/");
+    path.extension().is_some_and(|e| e == "md")
+        && PLAN_DIRS
+            .iter()
+            .any(|d| s.rsplit_once('/').is_some_and(|(dir, _)| dir.ends_with(d)))
+}
+
+/// Import a file the watcher saw. Plans (`plans/`) are always tasks; a design document
+/// (`specs/`) only when it has checkboxes. `None` when the file was skipped.
+pub fn import_if_trackable(
+    conn: &mut Connection,
+    path: &Path,
+) -> Result<Option<PlanImportReportDto>> {
+    if !is_plan_path(path) || !path.is_file() {
+        return Ok(None);
+    }
+    let in_specs = path.to_string_lossy().contains("/specs/");
+    if in_specs && !parse_plan(&std::fs::read_to_string(path)?).has_checkboxes {
+        return Ok(None);
+    }
+    import_plan(conn, path).map(Some)
+}
+
 /// Import or refresh one plan file. Idempotent: the key is `(source_path, item_key)`.
 ///
 /// File to database only. A task changed in the database stays as it is until its marker is
@@ -469,6 +497,35 @@ mod tests {
         import_plan(&mut c, &plan(&d, "# P\n## A\n- [ ] a1\n")).unwrap();
         assert_eq!(status(&c, "a1"), "in_progress");
         assert_eq!(status(&c, "a2"), "cancelled");
+    }
+
+    #[test]
+    fn watcher_imports_plans_and_only_checkbox_specs() {
+        let (mut c, d) = (db(), tempfile::tempdir().unwrap());
+        let plans = d.path().join("docs/superpowers/plans");
+        let specs = d.path().join("docs/superpowers/specs");
+        std::fs::create_dir_all(&plans).unwrap();
+        std::fs::create_dir_all(&specs).unwrap();
+        std::fs::write(plans.join("p.md"), "# P\n## One\ntext\n").unwrap();
+        std::fs::write(specs.join("design.md"), "# D\n## Problem\ntext\n").unwrap();
+        std::fs::write(specs.join("todo.md"), "# T\n## Work\n- [ ] x\n").unwrap();
+        std::fs::write(d.path().join("README.md"), "- [ ] no\n").unwrap();
+        assert!(import_if_trackable(&mut c, &plans.join("p.md"))
+            .unwrap()
+            .is_some());
+        assert!(import_if_trackable(&mut c, &specs.join("design.md"))
+            .unwrap()
+            .is_none());
+        assert!(import_if_trackable(&mut c, &specs.join("todo.md"))
+            .unwrap()
+            .is_some());
+        assert!(import_if_trackable(&mut c, &d.path().join("README.md"))
+            .unwrap()
+            .is_none());
+        let n: i64 = c
+            .query_row("SELECT count(*) FROM cp_tasks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 3); // One, Work, x
     }
 
     #[test]
