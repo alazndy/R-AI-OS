@@ -17,7 +17,6 @@ test('lists a waiting handoff and sends a message', async ($, on) => {
   })
 
   await $.session.start({ cwd: '/p/app', surface: 'terminal', isInteractive: true })
-  await $.command.run({ command: 'inbox', args: '', origin: { kind: 'user' }, presentation: 'transcript' } as never)
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /fix it/ })).toBeDefined()
 

@@ -1,7 +1,7 @@
 # raios-inbox
 
 A Claude Code band above the prompt for R-AI-OS handoffs in the current project.
-`/inbox` opens and closes it.
+It is open by default; `/inbox` closes and reopens it.
 It lists waiting handoffs with accept and reject buttons, and sends a new handoff to
 another installed agent or Claude account. It needs `raios` on `PATH`. Accept works
 only in a session started with `raios run`.

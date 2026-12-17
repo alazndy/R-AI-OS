@@ -7,8 +7,8 @@ import type { Inbox, Item } from '../types'
 const AGENTS = { codex: 'codex', opencode: 'opencode', agy: 'antigravity' }
 const inbox = atom(
   { plugin: 'raios-inbox', key: 'inbox' } as const,
-  { isOpen: false, mine: [], items: [], to: 'codex', agents: [], note: '', sent: 0 } as Inbox,
-  { shape: 'inbox-4' },
+  { isOpen: true, mine: [], items: [], to: 'codex', agents: [], note: '', sent: 0 } as Inbox,
+  { shape: 'inbox-5' },
 )
 
 // The same naming as raios: ~/.claude is `default`, ~/.claude-work is `work`.
@@ -151,6 +151,8 @@ async function send($: EngineInterface, message: string) {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'inbox', description: 'Handoff inbox of this project' })
+    // Open from the start, so it needs its list now.
+    await refresh($)
 
     return next(e)
   })
