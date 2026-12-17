@@ -6,6 +6,7 @@
 - `raios handoff --to claude-kaira --account <name>` addresses one Claude account.
 - With the hook installed, an interactive Claude session no longer asks about a handoff at start.
 - New Claude Code mod `raios-inbox`: handoff inbox above the prompt, with send and open-in-tmux buttons.
+- New OpenCode plugin `raios-inbox`: `/inbox` dialog and a toast for a waiting handoff.
 - `get_inbox` shows the current project only (`all_projects: true` for all).
 - Fixed: a removed or completed handoff that the owner had approved was still delivered.
 
