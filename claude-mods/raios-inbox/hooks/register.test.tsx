@@ -31,5 +31,12 @@ test('lists a waiting handoff and sends a message', async ($, on) => {
   expect(calls.some(c => c.includes('--msg=-n hello') && c.includes('--to=claude-kaira') && c.includes('--account=default'))).toBe(true)
   await ui.press({ key: 'open' })
   expect(calls.some(c => c[1] === 'send-keys' && c.includes('CLAUDE_CONFIG_DIR=$HOME/.claude raios run claude'))).toBe(true)
+
+  // The button sends what was typed, then opens the agent.
+  calls.length = 0
+  await ui.input({ key: 'message-1', text: 'and open', kind: 'change' })
+  await ui.press({ key: 'send-open' })
+  const at = (word: string) => calls.findIndex(c => c.includes(word))
+  expect(at('--msg=and open') >= 0 && at('send-keys') > at('--msg=and open')).toBe(true)
   await ui.unmount()
 })

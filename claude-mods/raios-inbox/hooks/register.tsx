@@ -131,8 +131,12 @@ async function reject($: EngineInterface, id: string) {
   }
 }
 
+// What the field holds, for the button beside it. No drawing reads it, so no state.
+let draft = ''
+
+/** Resolves true once the handoff is queued. */
 async function send($: EngineInterface, message: string) {
-  if (message.trim() === '') return
+  if (message.trim() === '') return false
   try {
     const { me, project } = await session($)
     const { to } = await read($, inbox)
@@ -143,10 +147,21 @@ async function send($: EngineInterface, message: string) {
     })
     const { approval_id } = JSON.parse(sent) as { approval_id: string }
     await update($, inbox, s => ({ ...s, sent: s.sent + 1, mine: [...s.mine, approval_id] }))
+    draft = ''
     await refresh($, `✔ ${look(to).name} için sıraya alındı.`)
+
+    return true
   } catch (error) {
     await refresh($, String(error))
+
+    return false
   }
+}
+
+// Queued first, so the new session finds it at start.
+async function sendAndOpen($: EngineInterface) {
+  if (draft.trim() === '') return refresh($, 'Önce mesaj yaz.')
+  if (await send($, draft)) await open($)
 }
 
 // What to type in a shell to start a target. `$HOME` stays literal: the shell expands it,
@@ -228,6 +243,9 @@ export const register: Register = on => {
           {s.to !== '' && (
             <Button key="open" plain onPress={() => open($)}>⊞ aç</Button>
           )}
+          {s.to !== '' && (
+            <Button key="send-open" plain onPress={() => sendAndOpen($)}>➤ gönder ve aç</Button>
+          )}
           <Button key="refresh" plain onPress={() => refresh($)}>↻</Button>
           <Button key="close" plain onPress={() => update($, inbox, old => ({ ...old, isOpen: false }))}>✕</Button>
         </Box>
@@ -246,7 +264,12 @@ export const register: Register = on => {
           key={`message-${s.sent}`}
           placeholder={`✎ ${look(s.to).name} için mesaj, Enter ile gönder`}
           submitLabel="gönder"
-          onSubmit={text => send($, text)}
+          onInput={text => {
+            draft = text
+          }}
+          onSubmit={async text => {
+            await send($, text)
+          }}
         />
       </Box>
     )
