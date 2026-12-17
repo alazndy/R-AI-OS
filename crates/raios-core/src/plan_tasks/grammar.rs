@@ -241,10 +241,15 @@ pub fn parse_plan(text: &str) -> ParsedPlan {
     let mut keys: Vec<Option<String>> = vec![None; raws.len()];
     let mut kids: std::collections::HashMap<Option<usize>, Vec<usize>> =
         std::collections::HashMap::new();
+    // Position among the kept siblings, 1-based. Found while collecting them: searching the
+    // sibling list for every item would be quadratic in the number of items.
+    let mut ordinal = vec![0usize; raws.len()];
     for (i, r) in raws.iter().enumerate() {
         if keep[i] {
             let par = kept_parent(r.parent);
-            kids.entry(par).or_default().push(i);
+            let list = kids.entry(par).or_default();
+            list.push(i);
+            ordinal[i] = list.len();
         }
     }
     for (i, r) in raws.iter().enumerate() {
@@ -253,7 +258,7 @@ pub fn parse_plan(text: &str) -> ParsedPlan {
         }
         let par = kept_parent(r.parent);
         let sibs = &kids[&par];
-        let ord = sibs.iter().position(|&s| s == i).unwrap_or(0) + 1;
+        let ord = ordinal[i];
         keys[i] = Some(match par {
             Some(p) => format!("{}.{ord}", keys[p].as_deref().unwrap_or("")),
             None => ord.to_string(),
@@ -387,6 +392,14 @@ mod tests {
     fn checkboxes_are_reported() {
         assert!(parse_plan(PLAN).has_checkboxes);
         assert!(!parse_plan("# T\n## One\ntext\n").has_checkboxes);
+    }
+
+    #[test]
+    fn a_file_with_many_items_parses_in_linear_time() {
+        let text = "- [ ] x\n".repeat(60_000);
+        let p = parse_plan(&text);
+        assert_eq!(p.items.len(), 60_000);
+        assert_eq!(p.items[59_999].item_key, "60000");
     }
 
     #[test]

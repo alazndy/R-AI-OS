@@ -211,7 +211,8 @@ pub fn cp_task_add_unplanned(
 pub fn cp_task_release(conn: &mut Connection, task_id: &str, note: Option<&str>) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let n = tx.execute(
-        "UPDATE cp_tasks SET status = 'queued', updated_at = ?2
+        "UPDATE cp_tasks SET updated_at = ?2,
+             status = CASE WHEN plan_id = 'unplanned' THEN 'ready' ELSE 'queued' END
          WHERE id = ?1 AND kind = 'plan' AND status = 'in_progress'",
         params![task_id, now()],
     )?;
@@ -849,6 +850,14 @@ mod tests {
         .unwrap();
         assert_eq!(cp_task_release_expired(&mut c, 15).unwrap(), 1);
         assert_eq!(status(&c, "a1"), "ready");
+    }
+
+    #[test]
+    fn a_released_unplanned_task_is_ready_again_not_stuck_queued() {
+        let (mut c, _d, root) = setup();
+        let u = cp_task_add_unplanned(&mut c, &root, "probe", true).unwrap();
+        cp_task_release(&mut c, &u, None).unwrap();
+        assert_eq!(status(&c, "probe"), "ready");
     }
 
     #[test]

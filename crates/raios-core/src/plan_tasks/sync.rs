@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use raios_contracts::{PlanImportReportDto, TaskState};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn now() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
@@ -57,6 +57,14 @@ pub fn import_if_trackable(
     if !is_plan_path(path) || !path.is_file() {
         return Ok(None);
     }
+    // A symlink inside a plan directory can point anywhere. The file that is read, and that a
+    // status is later written into, must itself be a plan file.
+    if !path.canonicalize().is_ok_and(|c| is_plan_path(&c)) {
+        return Ok(None);
+    }
+    if tracked_twin(conn, path).is_some() {
+        return Ok(None);
+    }
     let in_specs = path.to_string_lossy().contains("/specs/");
     if in_specs && !parse_plan(&std::fs::read_to_string(path)?).has_checkboxes {
         return Ok(None);
@@ -64,11 +72,125 @@ pub fn import_if_trackable(
     import_plan(conn, path).map(Some)
 }
 
+/// A file inside a git repository: the git directory all its worktrees share, and its path
+/// below the worktree root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoFile {
+    /// The shared `.git` directory.
+    pub common_dir: PathBuf,
+    /// Path of the file below the worktree root.
+    pub relative: PathBuf,
+    /// True in the main checkout, false in a linked worktree.
+    pub is_main: bool,
+}
+
+/// Locate `path` in its repository by reading `.git` (no `git` process). A linked worktree has
+/// a `.git` file `gitdir: <common>/worktrees/<name>`.
+pub fn repo_file(path: &Path) -> Option<RepoFile> {
+    let path = path.canonicalize().ok()?;
+    for root in path.ancestors().skip(1) {
+        let git = root.join(".git");
+        let relative = path.strip_prefix(root).ok()?.to_path_buf();
+        if git.is_dir() {
+            return Some(RepoFile {
+                common_dir: git.canonicalize().ok()?,
+                relative,
+                is_main: true,
+            });
+        }
+        if git.is_file() {
+            let text = std::fs::read_to_string(&git).ok()?;
+            let gitdir = text.trim().strip_prefix("gitdir:")?.trim();
+            let gitdir = if Path::new(gitdir).is_absolute() {
+                PathBuf::from(gitdir)
+            } else {
+                root.join(gitdir)
+            };
+            let worktrees = gitdir.parent()?;
+            // A submodule's gitdir is not below a `worktrees` directory: it is its own repository.
+            let (common_dir, is_main) = if worktrees.file_name()? == "worktrees" {
+                (worktrees.parent()?.canonicalize().ok()?, false)
+            } else {
+                (gitdir.canonicalize().ok()?, true)
+            };
+            return Some(RepoFile {
+                common_dir,
+                relative,
+                is_main,
+            });
+        }
+    }
+    None
+}
+
+/// Whether anyone worked on the plan tracked under `source`.
+/// `strict`: any task past `queued`/`ready` counts, including boxes ticked in the file.
+/// Not strict: only agent work counts, a run or a task `in_progress`. Copies of one plan in
+/// several worktrees carry the same ticked boxes, so those say nothing about which copy is used.
+fn has_progress(conn: &Connection, source: &str, strict: bool) -> bool {
+    let beyond_open = if strict {
+        "t.status NOT IN ('queued','ready','pending')"
+    } else {
+        "t.status = 'in_progress'"
+    };
+    conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM cp_task_list_items li JOIN cp_tasks t ON t.id = li.task_id
+             WHERE li.source_path = ?1
+               AND ({beyond_open} OR EXISTS (SELECT 1 FROM cp_agent_runs r WHERE r.task_id = t.id))"
+        ),
+        params![source],
+        |r| r.get::<_, i64>(0),
+    )
+    .is_ok_and(|n| n > 0)
+}
+
+/// Another tracked copy of the same file (same repository, same path below the worktree root,
+/// for example in a linked git worktree) that should be the one tracked instead of `path`.
+/// The copy someone worked on wins, then the main checkout, then the smaller path.
+pub fn tracked_twin(conn: &Connection, path: &Path) -> Option<String> {
+    let me = repo_file(path)?;
+    let mine = path.canonicalize().ok()?.to_string_lossy().into_owned();
+    let rel = me.relative.to_string_lossy().into_owned();
+    let mut st = conn
+        .prepare(
+            "SELECT DISTINCT source_path FROM cp_task_list_items
+             WHERE source_kind = 'plan_file' AND substr(source_path, -length(?1)) = ?1",
+        )
+        .ok()?;
+    let candidates: Vec<String> = st
+        .query_map(params![rel], |r| r.get(0))
+        .ok()?
+        .filter_map(Result::ok)
+        .collect();
+    let rank = |p: &str, is_main: bool| {
+        (
+            has_progress(conn, p, false),
+            is_main,
+            std::cmp::Reverse(p.to_string()),
+        )
+    };
+    let my_rank = rank(&mine, me.is_main);
+    candidates
+        .into_iter()
+        .filter(|c| *c != mine)
+        .filter_map(|c| {
+            repo_file(Path::new(&c))
+                .filter(|o| o.common_dir == me.common_dir && o.relative == me.relative)
+                .map(|o| (rank(&c, o.is_main), c))
+        })
+        .filter(|(r, _)| *r > my_rank)
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, c)| c)
+}
+
 /// What `prune_stale` found or removed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct PruneReport {
-    /// Plan files that count as stale.
+    /// Plan files that count as stale, or as a copy of a file tracked elsewhere.
     pub files: u32,
+    /// Of those, copies of a file that is tracked in another git worktree.
+    pub duplicates: u32,
     /// Tasks of those files that were never started.
     pub tasks: u32,
 }
@@ -115,18 +237,13 @@ pub fn prune_stale(
     let mut report = PruneReport::default();
     let tx = conn.transaction()?;
     for source in sources {
-        if plan_age_days(Path::new(&source)).is_some_and(|age| age < older_than_days) {
+        let duplicate = tracked_twin(&tx, Path::new(&source)).is_some();
+        if !duplicate && plan_age_days(Path::new(&source)).is_some_and(|age| age < older_than_days)
+        {
             continue;
         }
-        let worked_on: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM cp_task_list_items li JOIN cp_tasks t ON t.id = li.task_id
-             WHERE li.source_path = ?1
-               AND (t.status NOT IN ('queued','ready','pending')
-                    OR EXISTS (SELECT 1 FROM cp_agent_runs r WHERE r.task_id = t.id))",
-            params![source],
-            |r| r.get(0),
-        )?;
-        if worked_on > 0 {
+        let worked_on = has_progress(&tx, &source, !duplicate);
+        if worked_on {
             continue;
         }
         let ids: Vec<String> = {
@@ -138,6 +255,7 @@ pub fn prune_stale(
             v
         };
         report.files += 1;
+        report.duplicates += u32::from(duplicate);
         report.tasks += ids.len() as u32;
         if apply {
             for id in &ids {
@@ -153,10 +271,28 @@ pub fn prune_stale(
 ///
 /// File to database only. A task changed in the database stays as it is until its marker is
 /// written back to the file; when both sides changed, the database wins and the task gets a note.
+/// A plan file larger than this is refused: a plan is a short document, and parsing and
+/// importing scale with its size.
+pub const MAX_PLAN_BYTES: u64 = 1 << 20;
+/// More items than this in one file is refused for the same reason.
+pub const MAX_PLAN_ITEMS: usize = 5_000;
+
 pub fn import_plan(conn: &mut Connection, path: &Path) -> Result<PlanImportReportDto> {
+    let size = std::fs::metadata(path)
+        .with_context(|| format!("read {}", path.display()))?
+        .len();
+    anyhow::ensure!(
+        size <= MAX_PLAN_BYTES,
+        "plan file too large ({size} bytes, limit {MAX_PLAN_BYTES})"
+    );
     let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     let source = path.canonicalize()?.to_string_lossy().into_owned();
     let parsed = parse_plan(&text);
+    anyhow::ensure!(
+        parsed.items.len() <= MAX_PLAN_ITEMS,
+        "plan file has too many items ({}, limit {MAX_PLAN_ITEMS})",
+        parsed.items.len()
+    );
     let project_id = project_id_for_file_path(conn, &source);
     let plan_id = plan_id_for(&source);
     let mut report = PlanImportReportDto {
@@ -287,6 +423,9 @@ pub fn write_back(conn: &Connection, task_id: &str) -> Result<bool> {
     let Some((source, key, status)) = row else {
         return Ok(false);
     };
+    if !is_plan_path(Path::new(&source)) {
+        return Ok(false);
+    }
     let text = std::fs::read_to_string(&source).with_context(|| format!("read {source}"))?;
     let Some(item) = parse_plan(&text)
         .items
@@ -633,7 +772,11 @@ mod tests {
         // everything is new by file date: only the plan with an old date in its name is stale
         assert_eq!(
             prune_stale(&mut c, 14, false).unwrap(),
-            PruneReport { files: 1, tasks: 2 }
+            PruneReport {
+                files: 1,
+                duplicates: 0,
+                tasks: 2
+            }
         );
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86_400);
         for f in [&started, &idle] {
@@ -658,6 +801,148 @@ mod tests {
         assert_eq!(left, 7);
         assert_eq!(status(&c, "a1"), "in_progress");
         assert!(plan_age_days(&named).is_some_and(|a| a > 1000));
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    /// A repository with one plan and a linked worktree that carries the same plan.
+    fn repo_with_worktree() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let main = d.path().join("main");
+        std::fs::create_dir_all(main.join("docs/superpowers/plans")).unwrap();
+        git(&main, &["init", "-q"]);
+        std::fs::write(main.join("docs/superpowers/plans/p.md"), P).unwrap();
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-q", "-m", "i"]);
+        let wt = d.path().join("wt");
+        git(
+            &main,
+            &["worktree", "add", "-q", "-b", "b", wt.to_str().unwrap()],
+        );
+        (
+            d,
+            main.join("docs/superpowers/plans/p.md"),
+            wt.join("docs/superpowers/plans/p.md"),
+        )
+    }
+
+    #[test]
+    fn repo_file_tells_main_checkout_and_linked_worktree_apart() {
+        let (_d, main, wt) = repo_with_worktree();
+        let (m, w) = (repo_file(&main).unwrap(), repo_file(&wt).unwrap());
+        assert!(m.is_main && !w.is_main);
+        assert_eq!(
+            (m.common_dir, m.relative.clone()),
+            (w.common_dir, w.relative)
+        );
+    }
+
+    #[test]
+    fn a_plan_in_a_linked_worktree_is_not_imported_twice() {
+        let (_d, main, wt) = repo_with_worktree();
+        let mut c = db();
+        assert!(import_if_trackable(&mut c, &wt).unwrap().is_some()); // first come
+        assert!(import_if_trackable(&mut c, &main).unwrap().is_some()); // the main checkout outranks it
+        assert!(import_if_trackable(&mut c, &wt).unwrap().is_none()); // now the copy is skipped
+        let sources: i64 = c
+            .query_row(
+                "SELECT count(DISTINCT source_path) FROM cp_task_list_items",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sources, 2); // the early copy is still there until prune
+        let r = prune_stale(&mut c, 14, true).unwrap();
+        assert_eq!((r.files, r.duplicates), (1, 1));
+        let left: String = c
+            .query_row(
+                "SELECT DISTINCT source_path FROM cp_task_list_items",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, main.canonicalize().unwrap().to_string_lossy());
+    }
+
+    #[test]
+    fn the_copy_someone_worked_on_wins_over_the_main_checkout() {
+        let (_d, main, wt) = repo_with_worktree();
+        let mut c = db();
+        import_plan(&mut c, &main).unwrap();
+        import_plan(&mut c, &wt).unwrap();
+        let wt_src = wt.canonicalize().unwrap().to_string_lossy().into_owned();
+        c.execute(
+            "UPDATE cp_tasks SET status='in_progress' WHERE id IN
+                 (SELECT task_id FROM cp_task_list_items WHERE source_path = ?1 AND item_key = '1.1')",
+            [&wt_src],
+        )
+        .unwrap();
+        let r = prune_stale(&mut c, 14, true).unwrap();
+        assert_eq!((r.files, r.duplicates), (1, 1));
+        let left: String = c
+            .query_row(
+                "SELECT DISTINCT source_path FROM cp_task_list_items",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, wt_src);
+    }
+
+    #[test]
+    fn a_symlinked_plan_pointing_outside_a_plan_directory_is_never_imported_or_rewritten() {
+        let (mut c, d) = (db(), tempfile::tempdir().unwrap());
+        let plans = d.path().join("docs/superpowers/plans");
+        std::fs::create_dir_all(&plans).unwrap();
+        let outside = d.path().join("notes.md");
+        std::fs::write(&outside, "# N\n## Secret\n- [ ] private item\n").unwrap();
+        let link = plans.join("link.md");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        // the daemon path: the link looks like a plan, its target is not one
+        assert!(import_if_trackable(&mut c, &link).unwrap().is_none());
+        let n: i64 = c
+            .query_row("SELECT count(*) FROM cp_tasks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        // even when someone imported the target by hand, a status is not written back into it
+        import_plan(&mut c, &outside).unwrap();
+        c.execute(
+            "UPDATE cp_tasks SET status='completed' WHERE title='private item'",
+            [],
+        )
+        .unwrap();
+        let id: String = c
+            .query_row(
+                "SELECT id FROM cp_tasks WHERE title='private item'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!write_back(&c, &id).unwrap());
+        assert!(std::fs::read_to_string(&outside)
+            .unwrap()
+            .contains("- [ ] private item"));
+    }
+
+    #[test]
+    fn an_oversized_plan_file_is_refused() {
+        let (mut c, d) = (db(), tempfile::tempdir().unwrap());
+        let p = d.path().join("big.md");
+        std::fs::write(&p, "- [ ] x\n".repeat(400_000)).unwrap(); // about 3 MB
+        assert!(import_plan(&mut c, &p)
+            .unwrap_err()
+            .to_string()
+            .contains("too large"));
     }
 
     #[test]

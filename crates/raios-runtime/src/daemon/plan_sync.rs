@@ -61,10 +61,12 @@ pub async fn start_plan_sync_worker(
         .map(|p| PathBuf::from(&p.local_path))
         .collect();
     let startup = tokio::task::spawn_blocking(move || {
-        roots
-            .iter()
-            .flat_map(|r| plan_files(r))
-            .for_each(import_blocking);
+        let mut files: Vec<PathBuf> = roots.iter().flat_map(|r| plan_files(r)).collect();
+        // The main checkout first, so a linked worktree's copy of the same plan is skipped.
+        files.sort_by_key(|f| {
+            !raios_core::plan_tasks::sync::repo_file(f).is_some_and(|r| r.is_main)
+        });
+        files.into_iter().for_each(import_blocking);
     });
     let _ = startup.await;
 
