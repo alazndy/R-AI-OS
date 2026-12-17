@@ -172,12 +172,30 @@ pub(super) fn cmd_tasks(command: TasksCmd, json: bool) -> Result<()> {
                 .map(|p| project_id(&conn, p))
                 .transpose()?;
             let nodes = raios_core::db::cp_task_tree(&conn, pid, all)?;
+            let idle = raios_core::db::cp_unplanned_sessions(&conn, pid)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&nodes)?);
-            } else if nodes.is_empty() {
+                println!(
+                    "{}",
+                    serde_json::json!({ "tasks": nodes, "sessions_without_task": idle })
+                );
+                return Ok(());
+            }
+            if nodes.is_empty() {
                 println!("No open tasks.");
             } else {
                 print_tree(&nodes);
+            }
+            if !idle.is_empty() {
+                println!("\nSessions with no claimed task (unplanned work):");
+                for s in &idle {
+                    println!(
+                        "  {}  {}  {}  since {}",
+                        &s.run_id[..s.run_id.len().min(8)],
+                        s.agent,
+                        s.project.as_deref().unwrap_or("-"),
+                        s.started_at.as_deref().unwrap_or("?")
+                    );
+                }
             }
         }
         TasksCmd::Release { id } => {

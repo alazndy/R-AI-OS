@@ -236,7 +236,9 @@ fn write_marker(path, item_key, state) -> Result<()>   // file side of task-upda
 - **`add --attach`** starts the new task at once with a task run; the root run is not moved.
 - **Grace period** is the environment variable `RAIOS_TASK_GRACE_MINUTES` (default 15), read by the daemon tick.
 - **Watcher** is a daemon worker (`daemon/plan_sync.rs`), not `raios-hub`. It imports `plans/*.md` always and `specs/*.md` only when they have checkboxes (a design document without boxes would turn every heading into a task). It scans registered projects at start. No echo guard: importing a file the sync just wrote changes nothing.
-- **Not built yet:** `dispatch`, the holder task and the "unplanned work" view of sessions without a task, `raios plan list/show`, resume re-take, the swarm variant for an existing task, the constitution line.
+- **Unplanned work** is not a holder task row. `raios tasks list` shows running wrapper sessions with no running task run, which needs no new rows and no change to session start. The session's own `Session: ...` task is unchanged, so it still ends `failed` on a non-zero exit.
+- **Wrapper:** the managed session block in `~/.claude/CLAUDE.md` gained one line naming the task commands. Codex and OpenCode get nothing from the wrapper; their instruction comes from the constitution line.
+- **Not built yet:** `dispatch`, `raios plan list/show`, resume re-take, the swarm variant for an existing task, the constitution line.
 
 ## Open points
 

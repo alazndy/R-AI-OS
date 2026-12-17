@@ -520,6 +520,45 @@ pub fn cp_task_tree(
     Ok(nodes)
 }
 
+/// A running session that has not claimed any task: unplanned work.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UnplannedSession {
+    /// Root run of the session.
+    pub run_id: String,
+    /// Agent identity, for example `claude_kaira`.
+    pub agent: String,
+    /// Registered project name, when the session has one.
+    pub project: Option<String>,
+    /// When the session started.
+    pub started_at: Option<String>,
+}
+
+/// Running wrapper sessions with no running task or subagent run.
+pub fn cp_unplanned_sessions(
+    conn: &Connection,
+    project_id: Option<i64>,
+) -> Result<Vec<UnplannedSession>> {
+    let mut st = conn.prepare(
+        "SELECT r.id, r.agent_name, p.name, r.started_at
+         FROM cp_agent_runs r LEFT JOIN projects p ON p.id = r.project_id
+         WHERE r.provider = 'wrapper' AND r.status = 'running'
+           AND (?1 IS NULL OR r.project_id = ?1)
+           AND NOT EXISTS (SELECT 1 FROM cp_agent_runs c WHERE c.root_run_id = r.id AND c.status = 'running')
+         ORDER BY r.started_at DESC",
+    )?;
+    let v = st
+        .query_map(params![project_id], |r| {
+            Ok(UnplannedSession {
+                run_id: r.get(0)?,
+                agent: r.get(1)?,
+                project: r.get(2)?,
+                started_at: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -791,5 +830,13 @@ mod tests {
         .unwrap();
         assert_eq!(cp_task_release_expired(&mut c, 15).unwrap(), 1);
         assert_eq!(status(&c, "a1"), "ready");
+    }
+
+    #[test]
+    fn a_session_without_a_task_run_is_unplanned_work() {
+        let (mut c, _d, root) = setup();
+        assert_eq!(cp_unplanned_sessions(&c, None).unwrap().len(), 1);
+        cp_task_claim(&mut c, &root, None, false).unwrap();
+        assert!(cp_unplanned_sessions(&c, None).unwrap().is_empty());
     }
 }
