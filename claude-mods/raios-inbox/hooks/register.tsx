@@ -174,8 +174,10 @@ async function open($: EngineInterface) {
     const { project } = await session($)
     const { to } = await read($, inbox)
     const command = startCommand(to)
-    const here = (await $.env.get('TMUX_PANE')) ?? ''
-    const pane = await tmux($, ['split-window', '-h', '-t', here, '-c', project, '-P', '-F', '#{pane_id}'])
+    // A background session has no TMUX_PANE: tmux then splits the pane last in use.
+    const here = await $.env.get('TMUX_PANE')
+    const target = here ? ['-t', here] : []
+    const pane = await tmux($, ['split-window', '-h', ...target, '-c', project, '-P', '-F', '#{pane_id}'])
     await tmux($, ['send-keys', '-t', pane, '-l', command])
     await tmux($, ['send-keys', '-t', pane, 'Enter'])
     await refresh($, `${look(to).name} yan panelde açılıyor.`)
@@ -206,7 +208,6 @@ export const register: Register = on => {
     if (!s.isOpen || e.props.hasSurvey) return next(e)
     const { Box, Text, Button, Input } = $.ui.resolve(e)
     const { isWrapped } = await session($)
-    const isInTmux = (await $.env.get('TMUX_PANE')) !== undefined
     const short = (name: string) => name.replace(/_kaira$/, '')
 
     return (
@@ -224,7 +225,7 @@ export const register: Register = on => {
           <Box flexGrow={1} />
           {s.note !== '' && <Text dimColor>{s.note}</Text>}
           {s.items.length > 0 && <Text color="warning">● {s.items.length}</Text>}
-          {isInTmux && s.to !== '' && (
+          {s.to !== '' && (
             <Button key="open" plain onPress={() => open($)}>⊞ aç</Button>
           )}
           <Button key="refresh" plain onPress={() => refresh($)}>↻</Button>
