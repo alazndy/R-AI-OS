@@ -55,6 +55,10 @@ Ask the user: take, reject, or leave it. Run `raios handoffs take <id>` only aft
 - Prints only after the commit. Of two racing sessions, one gets the text and one gets an error.
 - Runs `redact_secrets` on the text and puts it between clear data markers.
 
+## Startup
+
+In an interactive Claude session whose `settings.json` runs `raios handoffs hook`, the wrapper does not ask at start. It prints one line and leaves the handoff queued. Other agents, headless runs, an explicit `--handoff` and owner-approved handoffs behave as before.
+
 ## Accounts
 
 `raios handoff --to claude-kaira --account <name>` addresses one Claude account. The hook, `take` and the wrapper derive the account from `CLAUDE_CONFIG_DIR`. A handoff without an account reaches any session of the agent. Claude can hand off to its other account.

@@ -105,6 +105,23 @@ fn handoff_agent_command(
     Ok(cmd)
 }
 
+fn claude_settings() -> String {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".claude")))
+        .and_then(|dir| std::fs::read_to_string(dir.join("settings.json")).ok())
+        .unwrap_or_default()
+}
+
+/// Whether the startup delivery can be left to the `raios handoffs hook` of the session.
+/// The hook marker needs the wrapper's note directory, which only Unix has.
+fn leaves_to_hook(agent: &str, action: HandoffAction, settings: &str) -> bool {
+    cfg!(unix)
+        && agent.eq_ignore_ascii_case("claude")
+        && action == HandoffAction::Auto
+        && settings.contains("handoffs hook")
+}
+
 /// Never select another project's handoff when this directory is unregistered.
 fn pending_handoff_for_project(
     conn: &rusqlite::Connection,
@@ -226,6 +243,20 @@ pub fn run_agent_with_session_labels(
 
     // 4. Build the Command, wiring the handover into each agent's native prompt flag.
     // Interactive callers decide before any prompt reaches the child.
+    // With the hook installed, a Claude session announces the handoff itself: no startup question.
+    let approved = pending_handoff
+        .as_ref()
+        .is_some_and(|(_, _, ctx, _)| ctx.approved_by_owner);
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    if pending_handoff.is_some()
+        && !approved
+        && interactive
+        && leaves_to_hook(agent, handoff_action, &claude_settings())
+    {
+        println!("Handoff waiting: take it in the session (/inbox, or ask the agent).");
+        pending_handoff = None;
+        handover_block = None;
+    }
     if let Some(block) = &handover_block {
         print_handover_banner(block);
     }
@@ -530,3 +561,17 @@ fn prepare_compact_context_with(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod hook_delivery_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_claude_session_with_the_hook_skips_the_startup_question() {
+        let hook = r#"{"command": "/usr/bin/raios handoffs hook"}"#;
+        assert!(leaves_to_hook("claude", HandoffAction::Auto, hook));
+        assert!(!leaves_to_hook("claude", HandoffAction::Auto, "{}"));
+        assert!(!leaves_to_hook("claude", HandoffAction::Accept, hook));
+        assert!(!leaves_to_hook("codex", HandoffAction::Auto, hook));
+    }
+}

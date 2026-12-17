@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+- A handoff can reach a running Claude Code session: `raios handoffs hook` and `raios handoffs take <id>`.
+- `raios handoff --to claude-kaira --account <name>` addresses one Claude account.
+- With the hook installed, an interactive Claude session no longer asks about a handoff at start.
+- New Claude Code mod `raios-inbox`: handoff inbox above the prompt, with send and open-in-tmux buttons.
+- `get_inbox` shows the current project only (`all_projects: true` for all).
+- Fixed: a removed or completed handoff that the owner had approved was still delivered.
+
 ## Unreleased
 
 - **Scheduled workspace.db backups.** `raios db backup` no longer depends on someone remembering it: `raios db backup-timer-install` generates and enables a systemd **user** timer pair (`raios-db-backup.service`/`.timer`, 03:30 local with `Persistent=true` and a 15 min randomized delay) through the same generator convention as the ANKA refresh timer. The service runs `raios db backup --keep <DEFAULT_SNAPSHOT_RETENTION>` under `UMask=0077`, then a passive `raios db checkpoint` as a failure-tolerated `ExecStartPost=` — a busy database is journaled instead of failing a backup that already succeeded. `raios db backup-timer-uninstall` stops and removes the pair while retaining the database, snapshots and checksums; both directions are idempotent, nothing is scheduled or backed up at install time, and the unit text is pinned by six unit tests. Scheduling follows the durability report's R1/R2: the timer is *not* installed by this change — run `raios db backup-timer-install` once to enable it.
