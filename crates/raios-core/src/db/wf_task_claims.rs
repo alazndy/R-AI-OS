@@ -27,7 +27,8 @@ fn source_of(conn: &Connection, task_id: &str) -> Option<String> {
     .flatten()
 }
 
-fn blockers(conn: &Connection, task_id: &str) -> Result<Vec<String>> {
+/// Titles of the unfinished tasks this task (or a parent) waits for.
+pub fn cp_task_blockers(conn: &Connection, task_id: &str) -> Result<Vec<String>> {
     let mut st = conn.prepare(
         "WITH RECURSIVE chain(id) AS (
              SELECT ?1 UNION SELECT t.parent_task_id FROM cp_tasks t JOIN chain c ON t.id = c.id
@@ -121,7 +122,7 @@ pub fn cp_task_claim(
                 Some((_, kind)) if kind.as_deref() != Some("plan") => bail!("{id} is not a plan task"),
                 Some((s, _)) if s == "ready" => Some(id.to_string()),
                 Some((s, _)) => {
-                    let b = blockers(&tx, id)?;
+                    let b = cp_task_blockers(&tx, id)?;
                     if b.is_empty() {
                         bail!("task {id} is {s}, not ready");
                     }
@@ -303,7 +304,7 @@ pub fn cp_task_set_state(
                 return Ok(warnings);
             }
             if status != "ready" {
-                let b = blockers(conn, task_id)?;
+                let b = cp_task_blockers(conn, task_id)?;
                 bail!(
                     "task {task_id} is {status}, not ready; waiting for: {}",
                     b.join(", ")
@@ -370,6 +371,7 @@ pub fn cp_task_brief(conn: &Connection, task_id: &str) -> Result<TaskBriefDto> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
+    let mut agent_hint: Option<String> = None;
     let (plan_ref, files) = match &li {
         Some((src, key)) => {
             // A sub-task inherits the files named on its headings.
@@ -379,6 +381,9 @@ pub fn cp_task_brief(conn: &Connection, task_id: &str) -> Result<TaskBriefDto> {
             let mut files: Vec<String> = Vec::new();
             let mut at = items.iter().find(|i| &i.item_key == key);
             while let Some(item) = at {
+                if agent_hint.is_none() {
+                    agent_hint = item.agent_hint.clone();
+                }
                 for f in &item.files {
                     if !files.contains(f) {
                         files.push(f.clone());
@@ -428,6 +433,7 @@ pub fn cp_task_brief(conn: &Connection, task_id: &str) -> Result<TaskBriefDto> {
         plan_ref,
         files,
         dependency_summaries,
+        agent_hint,
     })
 }
 
@@ -638,6 +644,19 @@ mod tests {
         let id_a1 = id_of(&c, "a1");
         let again = cp_task_claim(&mut c, &other, Some(&id_a1), false);
         assert!(again.unwrap_err().to_string().contains("in_progress"));
+    }
+
+    #[test]
+    fn brief_carries_the_agent_hint_of_a_heading() {
+        let (mut c, d, _root) = setup();
+        let p = d.path().join("plan.md");
+        std::fs::write(&p, "# P\n## A (agent: codex)\n- [ ] a1\n").unwrap();
+        crate::plan_tasks::sync::import_plan(&mut c, &p).unwrap();
+        let id = id_of(&c, "a1");
+        assert_eq!(
+            cp_task_brief(&c, &id).unwrap().agent_hint.as_deref(),
+            Some("codex")
+        );
     }
 
     #[test]

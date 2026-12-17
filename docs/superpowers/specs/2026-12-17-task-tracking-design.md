@@ -238,7 +238,8 @@ fn write_marker(path, item_key, state) -> Result<()>   // file side of task-upda
 - **Watcher** is a daemon worker (`daemon/plan_sync.rs`), not `raios-hub`. It imports `plans/*.md` always and `specs/*.md` only when they have checkboxes (a design document without boxes would turn every heading into a task). It scans registered projects at start. No echo guard: importing a file the sync just wrote changes nothing.
 - **Unplanned work** is not a holder task row. `raios tasks list` shows running wrapper sessions with no running task run, which needs no new rows and no change to session start. The session's own `Session: ...` task is unchanged, so it still ends `failed` on a non-zero exit.
 - **Wrapper:** the managed session block in `~/.claude/CLAUDE.md` gained one line naming the task commands. Codex and OpenCode get nothing from the wrapper; their instruction comes from the constitution line.
-- **Not built yet:** `dispatch`, `raios plan list/show`, resume re-take, the swarm variant for an existing task, the constitution line.
+- **Dispatch** (built, except `--worktree`) never claims for the receiver: the prompt tells the new session or subagent to run `raios tasks claim <id>` itself, so the atomic claim and the one-run rule hold. First prompt per agent follows `agent_runner.rs`: positional for claude and codex, `--prompt` for opencode, `--prompt-interactive` for agy. `RAIOS_WRAPPER_RUN_ID` is set for every agent, so claim works for all four.
+- **Not built yet:** `dispatch --worktree`, `raios plan list/show`, resume re-take, the swarm variant for an existing task (needed by `--worktree`), the constitution line.
 
 ## Open points
 

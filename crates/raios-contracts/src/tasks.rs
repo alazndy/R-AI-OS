@@ -87,6 +87,9 @@ pub struct TaskBriefDto {
     pub files: Vec<String>,
     /// Summaries of the tasks this one depends on.
     pub dependency_summaries: Vec<DependencySummaryDto>,
+    /// Agent suggested by `(agent: x)` on the task or a parent heading.
+    #[serde(default)]
+    pub agent_hint: Option<String>,
 }
 
 /// Summary a finished task left for its successors.

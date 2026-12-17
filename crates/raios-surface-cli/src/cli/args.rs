@@ -89,6 +89,9 @@ pub enum TasksCmd {
         /// Run in an isolated git worktree through `raios swarm`.
         #[arg(long)]
         worktree: bool,
+        /// Show what would run, start nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 

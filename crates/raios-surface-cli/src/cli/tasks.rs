@@ -203,7 +203,13 @@ pub(super) fn cmd_tasks(command: TasksCmd, json: bool) -> Result<()> {
             raios_core::plan_tasks::sync::write_back(&conn, &id)?;
             println!("Task {id} released");
         }
-        TasksCmd::Dispatch { .. } => bail!("`raios tasks dispatch` is not implemented yet"),
+        TasksCmd::Dispatch {
+            id,
+            agent,
+            target,
+            worktree,
+            dry_run,
+        } => dispatch(&conn, &id, agent, &target, worktree, dry_run)?,
     }
     Ok(())
 }
@@ -263,4 +269,186 @@ pub(super) fn try_plan_update(id: &str, status: &str, summary: Option<&str>, jso
         }
     }
     true
+}
+
+/// Single-quote a word for `sh`.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// First prompt of a session or subagent that takes a task. The task is not claimed here:
+/// the receiver claims it, so the claim stays atomic and one run per task holds.
+fn task_prompt(brief: &TaskBriefDto, subagent: bool) -> String {
+    let flag = if subagent { " --subagent" } else { "" };
+    format!(
+        "Work on task {id}: {title}. First run `raios tasks claim {id}{flag}`; it prints the full \
+         brief and the tasks that came before. Do only this task. When it is done, run \
+         `raios task-update {id} --status completed --summary \"<what you did>\"`. If you cannot \
+         finish, run `raios tasks release {id}`.",
+        id = brief.task_id,
+        title = brief.title
+    )
+}
+
+/// Canonical agent name for `raios run`, or `None` for an agent raios cannot start.
+fn canonical_agent(name: &str) -> Option<&'static str> {
+    match name.to_lowercase().trim_end_matches("_kaira") {
+        "claude" => Some("claude"),
+        "codex" => Some("codex"),
+        "opencode" => Some("opencode"),
+        "agy" | "antigravity" => Some("agy"),
+        _ => None,
+    }
+}
+
+/// The agent command line for a session. How the first prompt is given depends on the agent;
+/// the same forms are used when a handoff starts an agent (`agent_runner.rs`).
+fn session_command(agent: &str, project_path: Option<&str>, prompt: &str) -> Vec<String> {
+    let mut cmd = vec!["raios".to_string(), "run".to_string(), agent.to_string()];
+    if let Some(p) = project_path {
+        cmd.extend(["-p".to_string(), p.to_string()]);
+    }
+    match agent {
+        "opencode" => cmd.push("--prompt".to_string()),
+        "agy" => cmd.push("--prompt-interactive".to_string()),
+        _ => {}
+    }
+    cmd.push(prompt.to_string());
+    cmd
+}
+
+fn dispatch(
+    conn: &Connection,
+    id: &str,
+    agent: Option<String>,
+    target: &str,
+    worktree: bool,
+    dry_run: bool,
+) -> Result<()> {
+    if worktree {
+        bail!("`--worktree` is not implemented yet");
+    }
+    if target != "session" && target != "subagent" {
+        bail!("--as must be `session` or `subagent`");
+    }
+    let status: Option<String> = conn
+        .query_row(
+            "SELECT status FROM cp_tasks WHERE id = ?1 AND kind = 'plan'",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match status.as_deref() {
+        None => bail!("no plan task {id}"),
+        Some("ready") => {}
+        Some(s) => {
+            let b = raios_core::db::cp_task_blockers(conn, id)?;
+            bail!(
+                "task {id} is {s}, not ready{}",
+                if b.is_empty() {
+                    String::new()
+                } else {
+                    format!("; waiting for: {}", b.join(", "))
+                }
+            );
+        }
+    }
+    let brief = raios_core::db::cp_task_brief(conn, id)?;
+    if target == "subagent" {
+        println!(
+            "Give this to the subagent:\n\n{}",
+            task_prompt(&brief, true)
+        );
+        return Ok(());
+    }
+    let wanted = agent
+        .or_else(|| brief.agent_hint.clone())
+        .unwrap_or_else(|| "claude".to_string());
+    let Some(agent) = canonical_agent(&wanted).map(str::to_string) else {
+        bail!("unknown agent `{wanted}`; use claude, codex, opencode or agy");
+    };
+    let project_path: Option<String> = conn
+        .query_row(
+            "SELECT p.path FROM cp_tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let cmd = session_command(&agent, project_path.as_deref(), &task_prompt(&brief, false));
+    let line = cmd
+        .iter()
+        .map(|w| sh_quote(w))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if dry_run || std::env::var_os("TMUX").is_none() {
+        println!("{line}");
+        if !dry_run {
+            eprintln!("Not inside tmux: run the line above in a new terminal.");
+        }
+        return Ok(());
+    }
+    let mut tmux = std::process::Command::new("tmux");
+    tmux.args([
+        "new-window",
+        "-n",
+        &format!("task-{}", &id[..id.len().min(6)]),
+    ]);
+    if let Some(p) = &project_path {
+        tmux.args(["-c", p]);
+    }
+    let status = tmux.arg(&line).status().context("start tmux")?;
+    if !status.success() {
+        bail!("tmux new-window failed");
+    }
+    println!("Started {agent} in a new tmux window for task {id}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brief() -> TaskBriefDto {
+        TaskBriefDto {
+            task_id: "t1".into(),
+            title: "Parser".into(),
+            description: String::new(),
+            plan_ref: None,
+            files: vec![],
+            dependency_summaries: vec![],
+            agent_hint: None,
+        }
+    }
+
+    #[test]
+    fn the_prompt_makes_the_receiver_claim_and_does_not_claim_for_it() {
+        let p = task_prompt(&brief(), false);
+        assert!(p.contains("raios tasks claim t1`"));
+        assert!(task_prompt(&brief(), true).contains("raios tasks claim t1 --subagent`"));
+        assert!(p.contains("raios task-update t1 --status completed"));
+    }
+
+    #[test]
+    fn agent_names_are_canonical() {
+        assert_eq!(canonical_agent("Antigravity"), Some("agy"));
+        assert_eq!(canonical_agent("codex_kaira"), Some("codex"));
+        assert_eq!(canonical_agent("cursor"), None);
+    }
+
+    #[test]
+    fn session_commands_per_agent_and_quoting() {
+        let c = session_command("claude", Some("/p"), "do it");
+        assert_eq!(c, ["raios", "run", "claude", "-p", "/p", "do it"]);
+        let o = session_command("opencode", None, "x");
+        assert_eq!(o, ["raios", "run", "opencode", "--prompt", "x"]);
+        assert_eq!(
+            session_command("agy", None, "x"),
+            ["raios", "run", "agy", "--prompt-interactive", "x"]
+        );
+        assert_eq!(
+            session_command("codex", None, "x"),
+            ["raios", "run", "codex", "x"]
+        );
+        assert_eq!(sh_quote("it's"), "'it'\\''s'");
+    }
 }
