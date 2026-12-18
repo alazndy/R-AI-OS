@@ -460,8 +460,10 @@ pub fn cp_task_tree(
         "SELECT t.id, t.parent_task_id, t.title, t.status, li.source_path,
                 (SELECT r.id FROM cp_agent_runs r WHERE r.task_id = t.id AND r.status = 'running'
                     AND r.provider IN ('task','subagent') LIMIT 1),
-                (SELECT li2.item_key FROM cp_task_list_items li2 WHERE li2.task_id = t.id)
+                (SELECT li2.item_key FROM cp_task_list_items li2 WHERE li2.task_id = t.id),
+                p.name
          FROM cp_tasks t LEFT JOIN cp_task_list_items li ON li.task_id = t.id
+              LEFT JOIN projects p ON p.id = t.project_id
          WHERE t.kind = 'plan' AND (?1 IS NULL OR t.project_id = ?1)
          ORDER BY COALESCE(li.source_path, '~'), COALESCE(li.display_order, 0), t.created_at",
     )?;
@@ -481,6 +483,7 @@ pub fn cp_task_tree(
                 total: 0,
                 agent_hint: None,
                 running_run_id: r.get(5)?,
+                project: r.get(7)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -897,6 +900,29 @@ mod tests {
             )
             .unwrap();
         assert_eq!(running, 1);
+    }
+
+    #[test]
+    fn the_task_tree_names_the_project_of_each_task() {
+        let (c, _d, _root) = setup();
+        c.execute(
+            "INSERT INTO projects (name, path) VALUES ('app', '/p/app')",
+            [],
+        )
+        .unwrap();
+        let pid = c.last_insert_rowid();
+        c.execute(
+            "UPDATE cp_tasks SET project_id = ?1 WHERE title = 'a1'",
+            [pid],
+        )
+        .unwrap();
+        let tree = cp_task_tree(&c, None, true).unwrap();
+        let of = |t: &str| tree.iter().find(|n| n.title == t).unwrap().project.clone();
+        assert_eq!(of("a1").as_deref(), Some("app"));
+        assert_eq!(of("b1"), None);
+        // the tree for one project holds only that project's tasks
+        let only = cp_task_tree(&c, Some(pid), true).unwrap();
+        assert!(only.iter().all(|n| n.project.as_deref() == Some("app")));
     }
 
     #[test]

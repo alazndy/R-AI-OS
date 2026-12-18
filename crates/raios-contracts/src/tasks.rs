@@ -57,6 +57,9 @@ pub struct TaskNodeDto {
     pub agent_hint: Option<String>,
     /// Run that currently holds the task.
     pub running_run_id: Option<String>,
+    /// Name of the registered project the task belongs to, when it has one.
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 /// Outcome of importing one plan file.
