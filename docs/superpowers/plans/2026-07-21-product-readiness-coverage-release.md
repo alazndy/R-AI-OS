@@ -38,7 +38,7 @@
 
 This file is a 100% pure, zero-I/O, zero-async pattern scanner (secret detection, per-language lint rules, `package.json` package-manager enforcement) — the highest-value, lowest-effort coverage target in the whole 0%-coverage backlog. It currently has no tests at all.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to the end of `crates/raios-runtime/src/compliance.rs`:
 
@@ -200,17 +200,17 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `cd /home/alaz/dev/core/R-AI-OS && ~/.cargo/bin/cargo test -p raios-runtime compliance:: 2>&1 | tail -20`
 Expected: compile error — `ComplianceReport` fields/methods used above (`file_type`, `FileType::Other` etc.) already exist in the real file, so this should actually compile and the tests should mostly PASS immediately (this task adds tests for existing, already-correct behavior — it is coverage-backfill, not a bug fix, so there is no red step in the classic TDD sense). If any test fails, that means the plan's expected values are wrong for the *actual* current code — stop and re-read the real `compliance.rs` source at that exact line before changing the test, do not change the implementation to match a guessed expectation.
 
-- [ ] **Step 3: Confirm all pass and check coverage moved**
+- [x] **Step 3: Confirm all pass and check coverage moved**
 
 Run: `~/.cargo/bin/cargo test -p raios-runtime compliance:: 2>&1 | tail -5`
 Expected: `test result: ok. 12 passed; 0 failed;`
 
-- [ ] **Step 4: Full workspace verification**
+- [x] **Step 4: Full workspace verification**
 
 Run:
 ```bash
@@ -220,7 +220,7 @@ cd /home/alaz/dev/core/R-AI-OS
 ```
 Expected: every `test result:` line says `0 failed`; clippy ends with `Finished` and no `warning:`/`error:` lines.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /home/alaz/dev/core/R-AI-OS
@@ -253,7 +253,7 @@ EOF
 
 The existing `start_lifecycle_worker` async loop (lines 16-143) inlines its entire status-transition decision (which project auto-archives, which reactivates) directly in the loop body at lines 79-100, mixed with DB I/O and broadcast messaging. This is the exact same shape of bug class fixed today in `47b8f52` (`cp_scheduled_job_revert_firing`) — decision logic buried inside an untestable async loop. Extracting it here is directly following that fix's pattern, applied prophylactically before it causes an incident instead of after.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 In `crates/raios-runtime/src/daemon/lifecycle.rs`, the function does not exist yet, so this test won't compile — that is this task's red step. Append at the end of the file (after `last_commit_timestamp`, which currently ends the file):
 
@@ -340,12 +340,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails to compile**
+- [x] **Step 2: Run test to verify it fails to compile**
 
 Run: `cd /home/alaz/dev/core/R-AI-OS && ~/.cargo/bin/cargo test -p raios-runtime daemon::lifecycle:: 2>&1 | tail -15`
 Expected: `error[E0425]: cannot find function `next_lifecycle_status` in this scope`
 
-- [ ] **Step 3: Extract the function and wire the loop to call it**
+- [x] **Step 3: Extract the function and wire the loop to call it**
 
 Replace the inline block in `crates/raios-runtime/src/daemon/lifecycle.rs` (the `let new_status = if age_secs < standby_secs { ... } else { ... };` block currently at lines 79-100) with a call to the new extracted function, and add the function itself right after `start_lifecycle_worker`'s closing brace (before `last_commit_timestamp`):
 
@@ -382,12 +382,12 @@ fn next_lifecycle_status(
 
 This is a pure refactor — the logic is byte-for-byte the same decision tree, just named and callable outside the loop. Do not change the behavior while doing this step.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `~/.cargo/bin/cargo test -p raios-runtime daemon::lifecycle:: 2>&1 | tail -15`
 Expected: `test result: ok. 9 passed; 0 failed;`
 
-- [ ] **Step 5: Full workspace verification**
+- [x] **Step 5: Full workspace verification**
 
 Run:
 ```bash
@@ -397,7 +397,7 @@ cd /home/alaz/dev/core/R-AI-OS
 ```
 Expected: `0 failed` everywhere, clippy clean. Also manually re-read the modified `start_lifecycle_worker` loop body once to confirm the extraction didn't change which branch fires for any case — this file drives real automatic project-status transitions on a live daemon, a silent behavior change here would misfile real projects as archived/active.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/alaz/dev/core/R-AI-OS
@@ -437,7 +437,7 @@ EOF
 
 Right now `v3.7.0`'s GitHub Release (published earlier today via `gh release create`) has no binary assets — anyone who wants to run R-AI-OS must clone and `cargo build --release` themselves. This task adds a workflow that, on every `v*` tag push, builds release binaries on all three OSes (the same matrix already proven green in `ci.yml` as of commit `daac86f`) and uploads them as downloadable Release assets.
 
-- [ ] **Step 1: Write the workflow file**
+- [x] **Step 1: Write the workflow file**
 
 Create `.github/workflows/release.yml`:
 
@@ -537,12 +537,12 @@ jobs:
           fail_on_unmatched_files: true
 ```
 
-- [ ] **Step 2: Verify the workflow YAML is well-formed before pushing**
+- [x] **Step 2: Verify the workflow YAML is well-formed before pushing**
 
 Run: `cd /home/alaz/dev/core/R-AI-OS && python3 -c "import yaml; yaml.safe_load(open('.github/workflows/release.yml'))" && echo "VALID YAML"`
 Expected: `VALID YAML`. If this fails, fix the indentation/syntax error it reports before continuing — do not push invalid YAML and debug via failed Actions runs.
 
-- [ ] **Step 3: Commit and push**
+- [x] **Step 3: Commit and push**
 
 ```bash
 cd /home/alaz/dev/core/R-AI-OS
@@ -565,7 +565,7 @@ EOF
 git push origin master
 ```
 
-- [ ] **Step 4: Retroactively attach binaries to the existing v3.7.0 release**
+- [x] **Step 4: Retroactively attach binaries to the existing v3.7.0 release**
 
 The `v3.7.0` tag already exists and its Release already exists (published earlier today) — this workflow only runs automatically on a *new* tag push, so v3.7.0 needs one manual trigger:
 
@@ -573,7 +573,7 @@ The `v3.7.0` tag already exists and its Release already exists (published earlie
 gh workflow run release.yml --repo alazndy/R-AI-OS -f tag=v3.7.0
 ```
 
-- [ ] **Step 5: Watch the run and verify assets landed**
+- [x] **Step 5: Watch the run and verify assets landed**
 
 ```bash
 sleep 15
@@ -583,7 +583,7 @@ gh release view v3.7.0 --repo alazndy/R-AI-OS --json assets --jq '.assets[].name
 ```
 Expected: the watch command exits 0 (success), and the final command lists 3 files — `raios-linux-x86_64.tar.gz`, `raios-macos-x86_64.tar.gz`, `raios-windows-x86_64.zip`.
 
-- [ ] **Step 6: Update memory.md**
+- [x] **Step 6: Update memory.md**
 
 Following this repo's `AGENT_CONSTITUTION.md` rule to log every major change, add one line to `memory.md`'s Active Objectives and one Change Log entry noting the release workflow now exists and v3.7.0 has downloadable binaries, then regenerate `SIGMAP.md` (`sigmap` from repo root) and commit both together.
 
