@@ -10,7 +10,6 @@ use std::time::Duration;
 use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::StandardItem;
 use ksni::{MenuItem, ToolTip};
-use raios_contracts::TaskState;
 
 use crate::data::{self, open_handoffs, Snapshot};
 
@@ -29,11 +28,11 @@ pub struct Status {
 impl Status {
     pub fn of(snap: &Snapshot) -> Self {
         let tasks = snap.tasks.as_ref().map_or(&[][..], |t| t.tasks.as_slice());
-        let count = |s| tasks.iter().filter(|t| t.state == s).count();
+        let (running, ready) = crate::data::work_counts(tasks);
         Self {
             daemon_active: snap.daemon_active,
-            running: count(TaskState::InProgress),
-            ready: count(TaskState::Ready),
+            running,
+            ready,
             open_handoffs: open_handoffs(&snap.handoffs).len(),
             loaded: snap.tasks.is_some(),
         }

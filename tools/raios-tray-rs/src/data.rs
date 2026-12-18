@@ -280,6 +280,23 @@ pub fn is_startable(task: &TaskNodeDto, all: &[TaskNodeDto]) -> bool {
             .any(|t| t.parent_id.as_deref() == Some(task.id.as_str()))
 }
 
+/// (running, ready) counted over leaf tasks only. A parent's state is derived from its children
+/// (a parent with one finished child reads "in progress"), so counting it would report work
+/// that nobody is doing.
+pub fn work_counts(tasks: &[TaskNodeDto]) -> (usize, usize) {
+    let parents: HashSet<&str> = tasks
+        .iter()
+        .filter_map(|t| t.parent_id.as_deref())
+        .collect();
+    let leaves = tasks.iter().filter(|t| !parents.contains(t.id.as_str()));
+    leaves.fold((0, 0), |(run, ready), t| {
+        (
+            run + usize::from(t.state == TaskState::InProgress),
+            ready + usize::from(t.state == TaskState::Ready),
+        )
+    })
+}
+
 /// A leaf task that has not run yet (or failed) can be cancelled. A running one holds a claim, and a
 /// parent's state comes from its children, so neither is offered.
 pub fn is_cancellable(task: &TaskNodeDto, all: &[TaskNodeDto]) -> bool {
@@ -453,6 +470,18 @@ mod tests {
             .map(|t| t.id.as_str())
             .collect();
         assert_eq!(startable, ["b", "c"]);
+    }
+
+    #[test]
+    fn a_parent_derived_state_is_not_counted_as_work() {
+        let ts = vec![
+            task("p", "parent", TaskState::InProgress, None, None),
+            task("a", "done child", TaskState::Completed, None, Some("p")),
+            task("b", "next child", TaskState::Ready, None, Some("p")),
+            task("r", "really running", TaskState::InProgress, None, None),
+            task("y", "ready", TaskState::Ready, None, None),
+        ];
+        assert_eq!(work_counts(&ts), (1, 2));
     }
 
     #[test]

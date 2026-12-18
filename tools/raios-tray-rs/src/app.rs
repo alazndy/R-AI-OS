@@ -20,6 +20,7 @@ const BLUE: Color32 = Color32::from_rgb(0x3b, 0x82, 0xf6);
 const ORANGE: Color32 = Color32::from_rgb(0xd9, 0x77, 0x06);
 const RED: Color32 = Color32::from_rgb(0xdc, 0x26, 0x26);
 const ACCENT: Color32 = Color32::from_rgb(0x7c, 0x8c, 0xff);
+const BLACK: Color32 = Color32::BLACK;
 const GRAY: Color32 = Color32::from_rgb(0x9c, 0xa3, 0xaf);
 
 pub fn run() -> eframe::Result {
@@ -232,20 +233,31 @@ impl PanelApp {
     }
 }
 
+/// `color` mixed with black at `strength` (0..=1). Opaque, unlike `gamma_multiply`, which adds transparency.
+fn solid(color: Color32, strength: f32) -> Color32 {
+    let k = |c: u8| (f32::from(c) * strength).round() as u8;
+    Color32::from_rgb(k(color.r()), k(color.g()), k(color.b()))
+}
+
 /// One look for the whole window: dark surfaces, rounded corners, roomier spacing and text.
 fn apply_theme(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.panel_fill = Color32::from_rgb(0x14, 0x16, 0x1b);
-    v.window_fill = Color32::from_rgb(0x1b, 0x1e, 0x25);
-    v.extreme_bg_color = Color32::from_rgb(0x0f, 0x11, 0x15);
-    v.faint_bg_color = Color32::from_rgb(0x1a, 0x1d, 0x23);
-    v.selection.bg_fill = ACCENT.gamma_multiply(0.38);
+    v.panel_fill = BLACK;
+    v.window_fill = BLACK;
+    v.window_stroke = egui::Stroke::new(1.0, Color32::from_rgb(0x3a, 0x3a, 0x40));
+    v.window_shadow = egui::Shadow::NONE;
+    v.popup_shadow = egui::Shadow::NONE;
+    v.weak_text_color = Some(Color32::from_rgb(0x8e, 0x8e, 0x96));
+    v.extreme_bg_color = BLACK;
+    v.faint_bg_color = Color32::from_rgb(0x0f, 0x0f, 0x11);
+    v.selection.bg_fill = solid(ACCENT, 0.38);
     v.selection.stroke = egui::Stroke::new(1.0, ACCENT);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x23, 0x27, 0x30);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2d, 0x33, 0x3f);
-    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT.gamma_multiply(0.6));
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x1c, 0x1c, 0x20);
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(0x2c, 0x2c, 0x32));
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2a, 0x2a, 0x30);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, solid(ACCENT, 0.6));
     v.widgets.noninteractive.bg_stroke =
-        egui::Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2e, 0x37));
+        egui::Stroke::new(1.0, Color32::from_rgb(0x26, 0x26, 0x2b));
     v.widgets.noninteractive.corner_radius = 8.0.into();
     v.widgets.inactive.corner_radius = 8.0.into();
     v.widgets.hovered.corner_radius = 8.0.into();
@@ -277,7 +289,7 @@ fn tab_button(ui: &mut egui::Ui, current: &mut Tab, tab: Tab, label: String) {
         .strong();
     let button = egui::Button::new(text)
         .fill(if on {
-            ACCENT.gamma_multiply(0.6)
+            solid(ACCENT, 0.6)
         } else {
             Color32::TRANSPARENT
         })
@@ -291,8 +303,7 @@ fn tab_button(ui: &mut egui::Ui, current: &mut Tab, tab: Tab, label: String) {
 
 /// The main action: filled with the accent colour.
 fn primary(text: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
-        .fill(ACCENT.gamma_multiply(0.75))
+    egui::Button::new(RichText::new(text).color(Color32::WHITE).strong()).fill(solid(ACCENT, 0.75))
 }
 
 /// A thin progress bar with its count, for a plan.
@@ -303,6 +314,8 @@ fn progress(ui: &mut egui::Ui, done: usize, total: usize) {
         done as f32 / total as f32
     };
     ui.horizontal(|ui| {
+        // The bar's track uses the field background, which is pure black here.
+        ui.visuals_mut().extreme_bg_color = Color32::from_rgb(0x2a, 0x2a, 0x30);
         ui.add(
             egui::ProgressBar::new(f)
                 .desired_width(220.0)
@@ -316,8 +329,8 @@ fn progress(ui: &mut egui::Ui, done: usize, total: usize) {
 /// A small coloured pill: `text` on a tint of `color`.
 fn chip(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) {
     egui::Frame::new()
-        .fill(color.gamma_multiply(0.18))
-        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .fill(solid(color, 0.18))
+        .stroke(egui::Stroke::new(1.0, solid(color, 0.45)))
         .corner_radius(10.0)
         .inner_margin(egui::Margin::symmetric(9, 3))
         .show(ui, |ui| {
@@ -399,8 +412,8 @@ fn task_job(ui: &egui::Ui, t: &TaskNodeDto, reserve: f32) -> egui::text::LayoutJ
 /// A destructive action: red text on a faint red fill, never the accent colour.
 fn danger(text: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(text).color(RED))
-        .fill(RED.gamma_multiply(0.14))
-        .stroke(egui::Stroke::new(1.0, RED.gamma_multiply(0.4)))
+        .fill(solid(RED, 0.14))
+        .stroke(egui::Stroke::new(1.0, solid(RED, 0.4)))
 }
 
 fn leaf_tasks(nodes: &[Node]) -> Vec<&TaskNodeDto> {
@@ -432,7 +445,7 @@ impl eframe::App for PanelApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(0x14, 0x16, 0x1b))
+                    .fill(BLACK)
                     .inner_margin(egui::Margin::symmetric(16, 12)),
             )
             .show(ui, |ui| {
@@ -469,21 +482,12 @@ impl PanelApp {
         egui::Panel::top("top")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(0x1b, 0x1e, 0x25))
+                    .fill(BLACK)
                     .inner_margin(egui::Margin::symmetric(14, 10)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let running = self
-                        .all_tasks()
-                        .iter()
-                        .filter(|t| t.state == TaskState::InProgress)
-                        .count();
-                    let ready = self
-                        .all_tasks()
-                        .iter()
-                        .filter(|t| t.state == TaskState::Ready)
-                        .count();
+                    let (running, ready) = data::work_counts(self.all_tasks());
                     if self.snap.daemon_active {
                         chip(ui, "● daemon açık", GREEN);
                     } else {
@@ -536,7 +540,7 @@ impl PanelApp {
         egui::Panel::left("projects")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(0x17, 0x19, 0x1f))
+                    .fill(BLACK)
                     .inner_margin(egui::Margin::same(12)),
             )
             .default_size(300.0)
@@ -719,7 +723,7 @@ impl PanelApp {
         egui::Panel::bottom("start")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(0x1b, 0x1e, 0x25))
+                    .fill(BLACK)
                     .inner_margin(egui::Margin::symmetric(16, 10)),
             )
             .show(ui, |ui| {
