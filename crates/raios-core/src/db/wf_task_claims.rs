@@ -852,6 +852,53 @@ mod tests {
         assert_eq!(status(&c, "a1"), "ready");
     }
 
+    /// Eight sessions on eight connections race for one ready task: exactly one wins, the
+    /// others get nothing, and nobody gets an error (the claim waits for the write lock).
+    #[test]
+    fn concurrent_sessions_never_claim_the_same_task_twice() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("w.db");
+        let plan = d.path().join("plan.md");
+        std::fs::write(&plan, "# P\n## Only\n- [ ] one task\n").unwrap();
+        let roots: Vec<String> = {
+            let mut c = Connection::open(&db).unwrap();
+            crate::db::migrate_existing(&c).unwrap();
+            import_plan(&mut c, &plan).unwrap();
+            (0..8)
+                .map(|i| session(&c, &format!("agent{i}_kaira")))
+                .collect()
+        };
+        let results: Vec<Result<bool>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = roots
+                .iter()
+                .map(|root| {
+                    let db = db.clone();
+                    sc.spawn(move || {
+                        let mut c = Connection::open(db)?;
+                        c.busy_timeout(std::time::Duration::from_secs(10))?;
+                        Ok(cp_task_claim(&mut c, root, None, false)?.brief.is_some())
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let errors: Vec<String> = results
+            .iter()
+            .filter_map(|r| r.as_ref().err().map(|e| e.to_string()))
+            .collect();
+        assert!(errors.is_empty(), "claims failed: {errors:?}");
+        assert_eq!(results.iter().filter(|r| matches!(r, Ok(true))).count(), 1);
+        let running: i64 = Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM cp_agent_runs WHERE provider IN ('task','subagent') AND status = 'running'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(running, 1);
+    }
+
     #[test]
     fn a_released_unplanned_task_is_ready_again_not_stuck_queued() {
         let (mut c, _d, root) = setup();

@@ -4,7 +4,7 @@ use super::grammar::{parse_plan, PlanItem};
 use crate::db::project_id_for_file_path;
 use anyhow::{Context, Result};
 use raios_contracts::{PlanImportReportDto, TaskState};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -238,7 +238,7 @@ pub fn prune_stale(
         v
     };
     let mut report = PruneReport::default();
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for source in sources {
         let duplicate = tracked_twin(&tx, Path::new(&source)).is_some();
         if !duplicate && plan_age_days(Path::new(&source)).is_some_and(|age| age < older_than_days)
@@ -308,7 +308,7 @@ pub fn import_plan(conn: &mut Connection, path: &Path) -> Result<PlanImportRepor
         .iter()
         .filter_map(|i| i.parent_key.as_deref())
         .collect();
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut ids: HashMap<&str, String> = HashMap::new();
 
     for (order, item) in parsed.items.iter().enumerate() {
@@ -511,7 +511,7 @@ pub fn recompute_ready(conn: &mut Connection, source_path: &str) -> Result<u32> 
         kids: Vec<usize>,
         deps: Vec<usize>,
     }
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut nodes: Vec<Node> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     let mut parent_ids: Vec<Option<String>> = Vec::new();
