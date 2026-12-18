@@ -8,9 +8,9 @@ use eframe::egui::{self, Color32, RichText};
 use raios_contracts::{TaskNodeDto, TaskState};
 
 use crate::data::{
-    self, build_tree, clean_title, display_name, group_by_plan, is_startable, iter_tasks,
-    open_handoffs, project_rows, stale_memory, state_label, Node, Snapshot, AGENTS,
-    STALE_MEMORY_DAYS,
+    self, build_tree, clean_title, display_name, group_by_plan, is_cancellable, is_startable,
+    iter_tasks, open_handoffs, project_rows, stale_memory, state_label, Handoff, Node, Snapshot,
+    AGENTS, STALE_MEMORY_DAYS,
 };
 use crate::start;
 
@@ -48,11 +48,63 @@ enum Tab {
     Memory,
 }
 
-/// A start the user has not confirmed yet.
-struct Pending {
-    task: TaskNodeDto,
-    agent: &'static str,
-    worktree: bool,
+/// Something that starts or cancels work; nothing runs until the user confirms it.
+enum Action {
+    StartTask {
+        task: TaskNodeDto,
+        agent: &'static str,
+        worktree: bool,
+    },
+    CancelTask(TaskNodeDto),
+    StartHandoff {
+        handoff: Handoff,
+        agent: &'static str,
+    },
+    CancelHandoff(Handoff),
+}
+
+impl Action {
+    /// Window title, question, the line naming the target, and the confirm button.
+    fn describe(&self) -> (&'static str, String, String, &'static str) {
+        match self {
+            Self::StartTask { task, agent, .. } => (
+                "Görevi başlat",
+                format!("{agent} ile başlatılsın mı?"),
+                clean_title(&task.title),
+                "Başlat",
+            ),
+            Self::CancelTask(task) => (
+                "Görevi iptal et",
+                "Görev iptal edilsin mi?".into(),
+                clean_title(&task.title),
+                "İptal et",
+            ),
+            Self::StartHandoff { handoff, agent } => (
+                "Handoff'u başlat",
+                format!("{agent} bu handoff için başlatılsın mı?"),
+                handoff.message.clone(),
+                "Başlat",
+            ),
+            Self::CancelHandoff(handoff) => (
+                "Handoff'u iptal et",
+                "Handoff kuyruktan kaldırılsın mı?".into(),
+                handoff.message.clone(),
+                "İptal et",
+            ),
+        }
+    }
+
+    fn note(&self) -> Option<&'static str> {
+        match self {
+            Self::StartTask { worktree: true, .. } => Some("İzole bir git worktree'de çalışır."),
+            Self::CancelTask(_) => Some("Yalnızca veritabanı değişir; plan dosyasına dokunulmaz."),
+            Self::StartHandoff { .. } => {
+                Some("Terminalde bir ajan oturumu açılır ve handoff'u kabul eder.")
+            }
+            Self::CancelHandoff(_) => Some("Kayıt geçmişte kalır, kuyruktan çıkar."),
+            Self::StartTask { .. } => None,
+        }
+    }
 }
 
 struct PanelApp {
@@ -71,7 +123,7 @@ struct PanelApp {
     selected: Option<String>,
     agent: usize,
     worktree: bool,
-    pending: Option<Pending>,
+    pending: Option<Action>,
     notice: Option<(String, bool)>,
 }
 
@@ -113,16 +165,26 @@ impl PanelApp {
         });
     }
 
-    fn start_task(&mut self, p: Pending) {
+    fn run_action(&mut self, action: Action) {
         let (raios, tx, ctx) = (self.raios.clone(), self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let r = start::start(
-                &raios,
-                &p.task.id,
-                &clean_title(&p.task.title),
-                p.agent,
-                p.worktree,
-            )
+            let r = match action {
+                Action::StartTask {
+                    task,
+                    agent,
+                    worktree,
+                } => start::start(&raios, &task.id, &clean_title(&task.title), agent, worktree),
+                Action::CancelTask(task) => {
+                    start::cancel_task(&raios, &task.id, &clean_title(&task.title))
+                }
+                Action::StartHandoff { handoff, agent } => start::start_handoff(
+                    &raios,
+                    agent,
+                    handoff.project.as_deref(),
+                    handoff.directory.as_deref(),
+                ),
+                Action::CancelHandoff(h) => start::remove_handoff(&raios, &h.id, &h.to_agent),
+            }
             .map_err(|e| e.to_string());
             let _ = tx.send(Event::Started(r));
             ctx.request_repaint();
@@ -551,11 +613,22 @@ impl PanelApp {
                         .clicked()
                     {
                         if let Some(task) = sel.clone() {
-                            self.pending = Some(Pending {
+                            self.pending = Some(Action::StartTask {
                                 task,
                                 agent: AGENTS[self.agent],
                                 worktree: self.worktree,
                             });
+                        }
+                    }
+                    let cancellable = sel
+                        .as_ref()
+                        .is_some_and(|t| is_cancellable(t, self.all_tasks()));
+                    if ui
+                        .add_enabled(cancellable, egui::Button::new("Görevi iptal et…"))
+                        .clicked()
+                    {
+                        if let Some(task) = sel.clone() {
+                            self.pending = Some(Action::CancelTask(task));
                         }
                     }
                     ui.checkbox(&mut self.worktree, "git worktree'de");
@@ -578,22 +651,24 @@ impl PanelApp {
     }
 
     fn confirm_window(&mut self, ui: &mut egui::Ui) {
-        let Some(p) = &self.pending else { return };
-        let (title, agent, wt) = (clean_title(&p.task.title), p.agent, p.worktree);
+        let Some(a) = &self.pending else { return };
+        let (title, question, target, confirm) = a.describe();
+        let note = a.note();
         let mut decision: Option<bool> = None;
-        egui::Window::new("Görevi başlat")
+        egui::Window::new(title)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ui.ctx(), |ui| {
-                ui.label(format!("{agent} ile başlatılsın mı?"));
-                ui.label(RichText::new(title).strong());
-                if wt {
-                    ui.weak("İzole bir git worktree'de çalışır.");
+                ui.set_max_width(460.0);
+                ui.label(question);
+                ui.label(RichText::new(target).strong());
+                if let Some(n) = note {
+                    ui.weak(n);
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Başlat").clicked() {
+                    if ui.button(confirm).clicked() {
                         decision = Some(true);
                     }
                     if ui.button("Vazgeç").clicked() {
@@ -603,8 +678,8 @@ impl PanelApp {
             });
         match decision {
             Some(true) => {
-                if let Some(p) = self.pending.take() {
-                    self.start_task(p);
+                if let Some(a) = self.pending.take() {
+                    self.run_action(a);
                 }
             }
             Some(false) => self.pending = None,
@@ -619,13 +694,14 @@ impl PanelApp {
             .collect();
         let mut all: Vec<_> = self.snap.handoffs.iter().collect();
         all.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        let mut chosen: Option<Action> = None;
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             egui::Grid::new("handoffs")
                 .striped(true)
-                .num_columns(6)
+                .num_columns(7)
                 .spacing([14.0, 6.0])
                 .show(ui, |ui| {
-                    for h in ["Durum", "Gönderen", "Alan", "Proje", "Zaman", "Mesaj"] {
+                    for h in ["Durum", "Gönderen", "Alan", "Proje", "Zaman", "Mesaj", ""] {
                         ui.label(RichText::new(h).strong());
                     }
                     ui.end_row();
@@ -645,10 +721,34 @@ impl PanelApp {
                         ui.label(h.project.as_deref().unwrap_or(""));
                         ui.label(&h.created_at);
                         ui.label(&h.message);
+                        if open.contains(&h.id.as_str()) {
+                            ui.horizontal(|ui| {
+                                let agent = start::handoff_agent(&h.to_agent);
+                                if ui
+                                    .add_enabled(agent.is_some(), egui::Button::new("Başlat…"))
+                                    .clicked()
+                                {
+                                    if let Some(agent) = agent {
+                                        chosen = Some(Action::StartHandoff {
+                                            handoff: h.clone(),
+                                            agent,
+                                        });
+                                    }
+                                }
+                                if ui.button("İptal…").clicked() {
+                                    chosen = Some(Action::CancelHandoff(h.clone()));
+                                }
+                            });
+                        } else {
+                            ui.label("");
+                        }
                         ui.end_row();
                     }
                 });
         });
+        if chosen.is_some() {
+            self.pending = chosen;
+        }
     }
 
     fn memory_tab(&mut self, ui: &mut egui::Ui) {

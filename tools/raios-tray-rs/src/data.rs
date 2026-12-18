@@ -35,6 +35,9 @@ pub struct Handoff {
     pub from_agent: String,
     pub to_agent: String,
     pub project: Option<String>,
+    /// Where the handoff was written; the agent that takes it starts there.
+    #[serde(default)]
+    pub directory: Option<String>,
     pub created_at: String,
     pub delivery_status: String,
     pub user_status: Option<String>,
@@ -277,6 +280,17 @@ pub fn is_startable(task: &TaskNodeDto, all: &[TaskNodeDto]) -> bool {
             .any(|t| t.parent_id.as_deref() == Some(task.id.as_str()))
 }
 
+/// A leaf task that has not run yet (or failed) can be cancelled. A running one holds a claim, and a
+/// parent's state comes from its children, so neither is offered.
+pub fn is_cancellable(task: &TaskNodeDto, all: &[TaskNodeDto]) -> bool {
+    matches!(
+        task.state,
+        TaskState::Ready | TaskState::Queued | TaskState::Failed
+    ) && !all
+        .iter()
+        .any(|t| t.parent_id.as_deref() == Some(task.id.as_str()))
+}
+
 /// Plan titles keep their Markdown emphasis (`**Step 1: ...**`); the window shows plain text.
 pub fn clean_title(title: &str) -> String {
     title.replace("**", "").trim().to_string()
@@ -442,6 +456,24 @@ mod tests {
     }
 
     #[test]
+    fn only_a_waiting_or_failed_leaf_can_be_cancelled() {
+        let ts = vec![
+            task("p", "parent", TaskState::Queued, None, None),
+            task("q", "queued leaf", TaskState::Queued, None, Some("p")),
+            task("r", "running", TaskState::InProgress, None, None),
+            task("d", "done", TaskState::Completed, None, None),
+            task("f", "failed", TaskState::Failed, None, None),
+            task("y", "ready", TaskState::Ready, None, None),
+        ];
+        let ids: Vec<&str> = ts
+            .iter()
+            .filter(|t| is_cancellable(t, &ts))
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(ids, ["q", "f", "y"]);
+    }
+
+    #[test]
     fn roots_group_by_plan_file_with_running_work_first() {
         let mut ts = vec![
             task("1", "x", TaskState::Ready, None, None),
@@ -489,6 +521,7 @@ mod tests {
             from_agent: "a".into(),
             to_agent: "b".into(),
             project: None,
+            directory: None,
             created_at: "t".into(),
             delivery_status: status.into(),
             user_status: user.map(Into::into),
