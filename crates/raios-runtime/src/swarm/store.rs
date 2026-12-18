@@ -97,6 +97,80 @@ impl SwarmStore {
         })
     }
 
+    /// A worktree and branch for an existing plan task. `cp_agent_run_id` stays NULL, so
+    /// `set_status` never touches the plan task: its state comes from `raios task-update`,
+    /// and `swarm approve` / `reject` only merge or discard the git branch.
+    pub fn create_for_plan_task(
+        &self,
+        project_name: &str,
+        project_path: &Path,
+        description: &str,
+        agent: &str,
+        cp_task_id: &str,
+    ) -> Result<SwarmTask> {
+        let id = Uuid::new_v4();
+        let (worktree_path, branch_name) =
+            crate::swarm::worktree::create_worktree(project_path, id, description)?;
+        let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let conn = self.connect()?;
+        conn.execute(
+            "INSERT INTO swarm_tasks
+             (id,project_name,project_path,worktree_path,branch_name,description,agent,created_at,
+              cp_task_id,cp_agent_run_id,cp_artifact_id,cp_approval_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,NULL,NULL,NULL)",
+            params![
+                id.to_string(),
+                project_name,
+                project_path.to_str().unwrap_or(""),
+                worktree_path.to_str().unwrap_or(""),
+                branch_name,
+                description,
+                agent,
+                now,
+                cp_task_id
+            ],
+        )?;
+        Ok(SwarmTask {
+            id,
+            project_name: project_name.to_string(),
+            project_path: project_path.to_path_buf(),
+            worktree_path,
+            branch_name,
+            task_description: description.to_string(),
+            agent: agent.to_string(),
+            status: SwarmStatus::Initializing,
+            created_at: now,
+            task_id: Some(cp_task_id.to_string()),
+            agent_run_id: None,
+            artifact_id: None,
+            approval_id: None,
+        })
+    }
+
+    /// Move the open swarm row of a plan task to `status` (for example to review when the
+    /// task is completed). Returns false when the task has no open swarm row.
+    pub fn set_status_for_plan_task(&self, cp_task_id: &str, status: SwarmStatus) -> bool {
+        let Ok(conn) = self.connect() else {
+            return false;
+        };
+        let id: Option<String> = conn
+            .query_row(
+                "SELECT id FROM swarm_tasks WHERE cp_task_id = ?1 AND cp_agent_run_id IS NULL
+                 AND status NOT IN ('merged','rejected','failed')
+                 ORDER BY created_at DESC LIMIT 1",
+                params![cp_task_id],
+                |r| r.get(0),
+            )
+            .ok();
+        match id {
+            Some(id) => {
+                self.set_status(&id, status);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn get(&self, id: &str) -> Option<SwarmTask> {
         let conn = self.connect().ok()?;
         conn.query_row(
@@ -469,5 +543,35 @@ mod tests {
 
         assert_eq!(task_status, "completed");
         assert_eq!(run_status, "succeeded");
+    }
+
+    #[test]
+    fn a_plan_task_swarm_row_never_touches_the_plan_task() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = make_store(&tmp);
+        let conn = store.connect().unwrap();
+        conn.execute(
+            "INSERT INTO cp_tasks (id,title,description,status,kind,created_at,updated_at)
+             VALUES ('pt','t','', 'in_progress','plan','x','x')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO swarm_tasks (id,project_name,project_path,worktree_path,branch_name,description,agent,
+                 created_at,cp_task_id,cp_agent_run_id) VALUES ('s1','p','/p','/w','b','d','codex','x','pt',NULL)",
+            [],
+        )
+        .unwrap();
+        assert!(store.set_status_for_plan_task("pt", SwarmStatus::AwaitingReview));
+        assert_eq!(store.get("s1").unwrap().status, SwarmStatus::AwaitingReview);
+        store.set_status("s1", SwarmStatus::Rejected);
+        let st: String = conn
+            .query_row("SELECT status FROM cp_tasks WHERE id='pt'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(st, "in_progress"); // rejecting the branch does not cancel the task
+        assert!(!store.set_status_for_plan_task("pt", SwarmStatus::AwaitingReview));
+        // closed row
     }
 }

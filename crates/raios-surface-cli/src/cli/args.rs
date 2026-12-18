@@ -39,6 +39,73 @@ pub enum HandoffsCmd {
     Done { id: String },
     /// Remove a handoff from the queue and default list, preserving its history.
     Remove { id: String },
+    /// Claude Code `UserPromptSubmit` hook: announce a handoff waiting for this session.
+    Hook,
+    /// Deliver a waiting handoff into this `raios run` session.
+    Take { id: String },
+}
+
+#[derive(Subcommand)]
+pub enum PlanCmd {
+    /// Import a plan or spec markdown file as tasks. Safe to repeat.
+    Import { file: String },
+    /// Remove never-started tasks of plan files that have not changed for a while.
+    /// Shows what would go; nothing is deleted without `--apply`.
+    Prune {
+        /// A plan file counts as stale when it is older than this many days (or gone).
+        #[arg(long, default_value_t = 14)]
+        older_than_days: u64,
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum TasksCmd {
+    /// List ready tasks, best first.
+    Next {
+        /// Project name or absolute directory.
+        #[arg(short, long)]
+        project: Option<String>,
+    },
+    /// Take a ready task atomically. Without an id, take the best ready task.
+    Claim {
+        id: Option<String>,
+        /// Record the claim as a subagent of the current session.
+        #[arg(long)]
+        subagent: bool,
+    },
+    /// Create a real task for unplanned work.
+    Add {
+        title: String,
+        /// Move the current run's work onto the new task.
+        #[arg(long)]
+        attach: bool,
+    },
+    /// Show open tasks as a tree. Unplanned work is marked.
+    List {
+        #[arg(short, long)]
+        project: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Give a task back to ready at once.
+    Release { id: String },
+    /// Hand a ready task to another session or subagent.
+    Dispatch {
+        id: String,
+        #[arg(long)]
+        agent: Option<String>,
+        /// `session` (default) or `subagent`.
+        #[arg(long = "as", default_value = "session")]
+        target: String,
+        /// Run in an isolated git worktree through `raios swarm`.
+        #[arg(long)]
+        worktree: bool,
+        /// Show what would run, start nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -317,11 +384,24 @@ pub enum Commands {
         /// Start the receiving agent immediately in this project after recording the handoff
         #[arg(long, conflicts_with = "json")]
         run: bool,
+        /// Claude account that must receive it (`default` for ~/.claude, `work` for ~/.claude-work).
+        #[arg(long, conflicts_with = "run")]
+        account: Option<String>,
     },
     /// List handoffs, confirm completed work, or remove queued handoffs.
     Handoffs {
         #[command(subcommand)]
         command: HandoffsCmd,
+    },
+    /// Import plan files as tasks.
+    Plan {
+        #[command(subcommand)]
+        command: PlanCmd,
+    },
+    /// Track plan tasks: take ready work, add unplanned work, dispatch to other agents.
+    Tasks {
+        #[command(subcommand)]
+        command: TasksCmd,
     },
     /// Inject a message into a currently-running, daemon-spawned agent
     /// session (best-effort — does not know if the target is mid-turn).
@@ -470,6 +550,9 @@ pub enum Commands {
         /// New status: pending | in_progress | completed | cancelled
         #[arg(long)]
         status: String,
+        /// What was done. Stored for plan tasks and shown to the tasks that depend on this one.
+        #[arg(long)]
+        summary: Option<String>,
     },
     /// Manage autonomous scheduled agent jobs
     Cron {

@@ -79,6 +79,23 @@ pub async fn start_scheduler_worker(
             eprintln!("[Scheduler] Wrapper recovery failed: {error}");
         }
 
+        // A dead session leaves its tasks `in_progress`; give them back once the grace period
+        // (RAIOS_TASK_GRACE_MINUTES, default 15) has passed, so a restart does not hand them out.
+        let grace = std::env::var("RAIOS_TASK_GRACE_MINUTES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(15);
+        let released = raios_core::db::open_db()
+            .map_err(|e| e.to_string())
+            .and_then(|mut c| {
+                raios_core::db::cp_task_release_expired(&mut c, grace).map_err(|e| e.to_string())
+            });
+        match released {
+            Ok(n) if n > 0 => eprintln!("[Scheduler] Released {n} task(s) after the grace period"),
+            Ok(_) => {}
+            Err(error) => eprintln!("[Scheduler] Task release failed: {error}"),
+        }
+
         run_scheduler_pass(&conn, &tx, &spawner, &db_opener);
     }
 }

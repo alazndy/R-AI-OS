@@ -286,6 +286,12 @@ pub(super) fn start(
             .await;
     });
 
+    let plan_rx = telem_tx.subscribe();
+    let plan_state = Arc::clone(&state);
+    tokio::spawn(super::plan_sync::start_plan_sync_worker(
+        plan_state, plan_rx,
+    ));
+
     let (ready_tx, ready_rx) = watch::channel(0);
     tokio::spawn(watch_files(
         root.to_path_buf(),

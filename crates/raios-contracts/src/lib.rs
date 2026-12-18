@@ -14,6 +14,7 @@ pub mod handoff;
 pub mod problem;
 pub mod query;
 pub mod snapshot;
+pub mod tasks;
 
 pub use anka::{AnkaHitDto, AnkaIndexStatusDto, AnkaSearchRequestDto};
 pub use command::Command;
@@ -27,6 +28,10 @@ pub use handoff::{CommandPolicyDto, HandoffReceiptDto};
 pub use problem::Problem;
 pub use query::Query;
 pub use snapshot::{ExploreSnapshot, GovernSnapshot, NowSnapshot, SnapshotEnvelope, WorkSnapshot};
+pub use tasks::{
+    ClaimResultDto, DependencySummaryDto, PlanImportReportDto, TaskBriefDto, TaskKind, TaskNodeDto,
+    TaskState,
+};
 
 #[cfg(test)]
 mod tests {
