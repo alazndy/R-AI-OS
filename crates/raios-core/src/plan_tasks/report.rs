@@ -36,6 +36,81 @@ pub struct CloseReport {
     pub skipped_in_progress: u32,
 }
 
+/// An old plan file nobody tracks, with boxes still open.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct StalePlan {
+    pub path: String,
+    pub age_days: u64,
+    pub open_boxes: u32,
+    pub total_boxes: u32,
+}
+
+/// Plan files under `roots` that are at least `older_than_days` old, are not tracked, and still
+/// have open boxes. Nothing is imported: the user decides which of them still matter, then runs
+/// `raios plan import <file>` or ticks the boxes. Oldest first.
+pub fn scan_stale(
+    conn: &Connection,
+    roots: &[std::path::PathBuf],
+    older_than_days: u64,
+) -> Result<Vec<StalePlan>> {
+    use super::grammar::parse_plan;
+    use super::sync::{plan_age_days, PLAN_DIRS};
+    let tracked: std::collections::HashSet<String> = conn
+        .prepare("SELECT DISTINCT source_path FROM cp_task_list_items")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for path in roots
+        .iter()
+        .flat_map(|r| PLAN_DIRS.iter().map(move |d| r.join(d)))
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+    {
+        let Some(age_days) = plan_age_days(&path).filter(|a| *a >= older_than_days) else {
+            continue;
+        };
+        let name = path.to_string_lossy().into_owned();
+        // A plan file is small by contract; a huge one is not a plan and is not read.
+        let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= super::sync::MAX_PLAN_BYTES);
+        if tracked.contains(&name) || !small {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let items = parse_plan(&text).items;
+        let parents: std::collections::HashSet<&str> = items
+            .iter()
+            .filter_map(|i| i.parent_key.as_deref())
+            .collect();
+        let marked: Vec<_> = items
+            .iter()
+            .filter(|i| !parents.contains(i.item_key.as_str()))
+            .collect();
+        let open = marked
+            .iter()
+            .filter(|i| !matches!(i.marker, TaskState::Completed | TaskState::Cancelled))
+            .count() as u32;
+        if open > 0 {
+            out.push(StalePlan {
+                path: name,
+                age_days,
+                open_boxes: open,
+                total_boxes: marked.len() as u32,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        b.age_days
+            .cmp(&a.age_days)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    Ok(out)
+}
+
 const LEAF_ITEMS: &str = "FROM cp_task_list_items li JOIN cp_tasks t ON t.id = li.task_id
      WHERE li.source_kind = 'plan_file' AND li.item_key <> ''
        AND NOT EXISTS (SELECT 1 FROM cp_tasks k WHERE k.parent_task_id = t.id)";
@@ -155,6 +230,18 @@ mod tests {
         assert!(plans[0].file_exists);
         assert_eq!(show_plan(&c, &path).unwrap().len(), 3);
         assert!(show_plan(&c, "/nope.md").is_err());
+    }
+
+    #[test]
+    fn scan_lists_old_untracked_plans_with_open_boxes_only() {
+        let (c, d, _tracked) = setup();
+        let plans = d.path().join("docs/superpowers/plans");
+        std::fs::write(plans.join("2020-01-01-old.md"), "# O\n- [ ] a\n- [x] b\n").unwrap();
+        std::fs::write(plans.join("2020-01-02-done.md"), "# D\n- [x] a\n").unwrap();
+        let found = scan_stale(&c, &[d.path().to_path_buf()], 14).unwrap();
+        // p.md is tracked (and new); the done plan has no open box.
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].open_boxes, found[0].total_boxes), (1, 2));
     }
 
     #[test]

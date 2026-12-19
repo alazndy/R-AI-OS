@@ -51,6 +51,12 @@ pub enum PlanCmd {
     Import { file: String },
     /// List tracked plan files with their counts, most open work first.
     List,
+    /// List old plan files nobody tracks that still have open boxes. Imports nothing.
+    Scan {
+        /// A plan counts as old at this age in days.
+        #[arg(long, default_value_t = 14)]
+        older_than_days: u64,
+    },
     /// Show the tasks of one tracked plan file.
     Show { file: String },
     /// Mark every not-yet-started task of a plan as completed (or cancelled) and tick the boxes

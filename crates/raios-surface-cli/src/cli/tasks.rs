@@ -138,6 +138,29 @@ pub(super) fn cmd_plan(command: PlanCmd, json: bool) -> Result<()> {
                 );
             }
         }
+        PlanCmd::Scan { older_than_days } => {
+            let cfg = raios_core::config::Config::load()
+                .ok_or_else(|| anyhow::anyhow!("no raios config; run `raios discover` first"))?;
+            let roots: Vec<_> = raios_core::entities::discover_entities(&cfg.dev_ops_path)
+                .into_iter()
+                .map(|p| p.local_path)
+                .collect();
+            let found = raios_core::plan_tasks::report::scan_stale(&conn, &roots, older_than_days)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&found)?);
+            } else {
+                for p in &found {
+                    println!(
+                        "{:>4} d  {:>3}/{:<3} open  {}",
+                        p.age_days, p.open_boxes, p.total_boxes, p.path
+                    );
+                }
+                println!(
+                    "{} untracked plans with open boxes. Nothing was imported; use `raios plan import <file>`.",
+                    found.len()
+                );
+            }
+        }
         PlanCmd::Show { file } => {
             let items = raios_core::plan_tasks::report::show_plan(&conn, &file)?;
             if json {
