@@ -73,9 +73,9 @@ fn run_raios(raios: &Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Mark a task cancelled. Only the database changes; the plan file is not touched.
+/// Cancel a task through `raios tasks cancel`: it refuses a task a session holds and marks the plan file.
 pub fn cancel_task(raios: &Path, task_id: &str, title: &str) -> Result<String> {
-    run_raios(raios, &["task-update", task_id, "--status", "cancelled"])?;
+    run_raios(raios, &["tasks", "cancel", task_id])?;
     Ok(format!("Görev iptal edildi: {title}"))
 }
 

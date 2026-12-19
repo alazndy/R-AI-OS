@@ -222,6 +222,26 @@ pub(super) fn cmd_tasks(command: TasksCmd, json: bool) -> Result<()> {
             raios_core::plan_tasks::sync::write_back(&conn, &id)?;
             println!("Task {id} released");
         }
+        TasksCmd::Cancel { id, force, note } => {
+            let warnings = raios_core::db::cp_task_cancel(&mut conn, &id, force, note.as_deref())?;
+            raios_core::plan_tasks::sync::write_back(&conn, &id)?;
+            for w in &warnings {
+                eprintln!("warning: {w}");
+            }
+            if json {
+                println!("{{\"status\":\"ok\",\"id\":\"{id}\",\"new_status\":\"cancelled\"}}");
+            } else {
+                println!("Task {id} cancelled");
+            }
+        }
+        TasksCmd::Rm { id } => {
+            raios_core::db::cp_task_delete(&mut conn, &id)?;
+            if json {
+                println!("{{\"status\":\"ok\",\"id\":\"{id}\",\"deleted\":true}}");
+            } else {
+                println!("Task {id} deleted");
+            }
+        }
         TasksCmd::Dispatch {
             id,
             agent,
@@ -468,6 +488,63 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::DB_ENV_LOCK;
+
+    fn insert_task(conn: &rusqlite::Connection, id: &str, plan_id: &str, status: &str) {
+        conn.execute(
+            "INSERT INTO cp_tasks (id, plan_id, title, description, status, kind, created_at, updated_at)
+             VALUES (?1, ?2, 'T', '', ?3, 'plan', datetime('now'), datetime('now'))",
+            rusqlite::params![id, plan_id, status],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn cancel_and_rm_run_through_the_command_and_refuse_what_they_must() {
+        let _lock = DB_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let original = std::env::var("RAIOS_DB_PATH").ok();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::env::set_var("RAIOS_DB_PATH", tmp.path());
+        let conn = raios_core::db::open_db().unwrap();
+        insert_task(&conn, "free", "unplanned", "ready");
+        insert_task(&conn, "planned", "plan-1", "queued");
+        let status = |id: &str| -> Option<String> {
+            conn.query_row("SELECT status FROM cp_tasks WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .ok()
+        };
+
+        cmd_tasks(
+            TasksCmd::Cancel {
+                id: "planned".into(),
+                force: false,
+                note: None,
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(status("planned").as_deref(), Some("cancelled"));
+        // A plan task is cancelled, never deleted: it would come back at the next import.
+        assert!(cmd_tasks(
+            TasksCmd::Rm {
+                id: "planned".into()
+            },
+            false
+        )
+        .is_err());
+        assert!(status("planned").is_some());
+
+        cmd_tasks(TasksCmd::Rm { id: "free".into() }, false).unwrap();
+        assert_eq!(status("free"), None);
+        assert!(cmd_tasks(TasksCmd::Rm { id: "free".into() }, false).is_err());
+
+        drop(conn);
+        match original {
+            Some(v) => std::env::set_var("RAIOS_DB_PATH", v),
+            None => std::env::remove_var("RAIOS_DB_PATH"),
+        }
+    }
 
     fn brief() -> TaskBriefDto {
         TaskBriefDto {

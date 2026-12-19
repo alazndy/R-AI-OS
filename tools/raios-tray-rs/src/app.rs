@@ -103,7 +103,7 @@ impl Action {
     fn note(&self) -> Option<&'static str> {
         match self {
             Self::StartTask { worktree: true, .. } => Some("İzole bir git worktree'de çalışır."),
-            Self::CancelTask(_) => Some("Yalnızca veritabanı değişir; plan dosyasına dokunulmaz."),
+            Self::CancelTask(_) => Some("Plan dosyasındaki kutu da iptal olarak işaretlenir."),
             Self::StartHandoff { .. } => {
                 Some("Terminalde bir ajan oturumu açılır ve handoff'u kabul eder.")
             }

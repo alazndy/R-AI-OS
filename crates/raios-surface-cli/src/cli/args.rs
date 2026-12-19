@@ -91,6 +91,20 @@ pub enum TasksCmd {
     },
     /// Give a task back to ready at once.
     Release { id: String },
+    /// Cancel a task. The box in its plan file is marked cancelled too. A task a session is
+    /// working on needs `--force`.
+    Cancel {
+        id: String,
+        /// Also cancel a task a session holds; that session's run is closed.
+        #[arg(long)]
+        force: bool,
+        /// Why it was cancelled; kept with the task.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Delete a task that belongs to no plan file (unplanned work). A plan task is refused: it
+    /// would return at the next import, so cancel it instead.
+    Rm { id: String },
     /// Hand a ready task to another session or subagent.
     Dispatch {
         id: String,

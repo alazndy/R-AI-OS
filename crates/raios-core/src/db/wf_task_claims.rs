@@ -237,6 +237,74 @@ pub fn cp_task_release(conn: &mut Connection, task_id: &str, note: Option<&str>)
     Ok(())
 }
 
+/// True when a session or subagent holds the task right now.
+fn has_running_run(conn: &Connection, task_id: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM cp_agent_runs
+                       WHERE task_id = ?1 AND status = 'running' AND provider IN ('task','subagent'))",
+        params![task_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Cancel a leaf plan task. A task a session is working on is refused unless `force`; `force`
+/// closes that session's run as cancelled. A finished task cannot be cancelled. `note` is kept
+/// on the newest run. Returns warnings for the caller to show.
+pub fn cp_task_cancel(
+    conn: &mut Connection,
+    task_id: &str,
+    force: bool,
+    note: Option<&str>,
+) -> Result<Vec<String>> {
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM cp_tasks WHERE id = ?1",
+            params![task_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .with_context(|| format!("no task {task_id}"))?;
+    if status == "completed" || status == "cancelled" {
+        bail!("task {task_id} is already {status}");
+    }
+    if !force && has_running_run(conn, task_id)? {
+        bail!("task {task_id} is being worked on by a session; release it first or cancel with --force");
+    }
+    cp_task_set_state(conn, task_id, TaskState::Cancelled, note)
+}
+
+/// Delete a task that belongs to no plan file. A plan task would come back at the next import, so
+/// it is refused (cancel it instead), and so is a task a session holds. The deletion is logged.
+pub fn cp_task_delete(conn: &mut Connection, task_id: &str) -> Result<()> {
+    let (plan_id, title): (String, String) = conn
+        .query_row(
+            "SELECT COALESCE(plan_id, ''), title FROM cp_tasks WHERE id = ?1 AND kind = 'plan'",
+            params![task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .with_context(|| format!("no plan task {task_id}"))?;
+    if plan_id != "unplanned" {
+        bail!("task {task_id} belongs to a plan file and would return at the next import; cancel it instead");
+    }
+    if has_running_run(conn, task_id)? {
+        bail!("task {task_id} is being worked on by a session; release or cancel it first");
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Dependent rows go with the task (ON DELETE CASCADE); runs only lose their task link.
+    tx.execute("DELETE FROM cp_tasks WHERE id = ?1", params![task_id])?;
+    let _ = crate::db::log_activity_event(
+        &tx,
+        "tasks_rm",
+        None,
+        "routine",
+        &format!("deleted unplanned task {task_id}: {title}"),
+        None,
+    );
+    tx.commit()?;
+    Ok(())
+}
+
 /// Release tasks that have had runs, none of them running, the last one ended more than
 /// `grace_minutes` ago. A marker set in the file with no run at all is left alone.
 /// Returns the number of tasks released.
@@ -931,6 +999,74 @@ mod tests {
         let u = cp_task_add_unplanned(&mut c, &root, "probe", true).unwrap();
         cp_task_release(&mut c, &u, None).unwrap();
         assert_eq!(status(&c, "probe"), "ready");
+    }
+
+    #[test]
+    fn cancel_refuses_a_task_a_session_holds_unless_forced() {
+        let (mut c, _d, root) = setup();
+        cp_task_claim(&mut c, &root, None, false).unwrap();
+        let id = id_of(&c, "a1");
+        let err = cp_task_cancel(&mut c, &id, false, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--force"), "{err}");
+        assert_eq!(status(&c, "a1"), "in_progress");
+        cp_task_cancel(&mut c, &id, true, Some("not needed")).unwrap();
+        assert_eq!(status(&c, "a1"), "cancelled");
+        let open: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM cp_agent_runs WHERE task_id = ?1 AND status = 'running'",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(open, 0, "the session's run is closed");
+    }
+
+    #[test]
+    fn cancel_works_on_a_waiting_task_and_not_on_a_finished_one() {
+        let (mut c, _d, _root) = setup();
+        let id = id_of(&c, "a2");
+        cp_task_cancel(&mut c, &id, false, None).unwrap();
+        assert_eq!(status(&c, "a2"), "cancelled");
+        assert!(cp_task_cancel(&mut c, &id, false, None)
+            .unwrap_err()
+            .to_string()
+            .contains("already cancelled"));
+        assert!(cp_task_cancel(&mut c, "missing", false, None).is_err());
+    }
+
+    #[test]
+    fn only_an_unplanned_task_nobody_holds_can_be_deleted() {
+        let (mut c, _d, root) = setup();
+        let plan_task = id_of(&c, "a1");
+        assert!(cp_task_delete(&mut c, &plan_task)
+            .unwrap_err()
+            .to_string()
+            .contains("plan file"));
+        let held = cp_task_add_unplanned(&mut c, &root, "held", true).unwrap();
+        assert!(cp_task_delete(&mut c, &held)
+            .unwrap_err()
+            .to_string()
+            .contains("being worked on"));
+        let free = cp_task_add_unplanned(&mut c, &root, "free", false).unwrap();
+        cp_task_delete(&mut c, &free).unwrap();
+        let left: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM cp_tasks WHERE id = ?1",
+                [&free],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        let logged: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM activity_events WHERE source = 'tasks_rm'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(logged, 1);
     }
 
     #[test]
