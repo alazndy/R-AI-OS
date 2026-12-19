@@ -34,6 +34,12 @@ impl EdgeRouter {
         Self::with_embedder(descriptions, embedder)
     }
 
+    /// A router that matches exact names only and never loads the embedding model (no download).
+    #[cfg(test)]
+    pub(crate) fn exact_only(descriptions: Vec<(String, String)>) -> Self {
+        Self::with_embedder(descriptions, None)
+    }
+
     fn with_embedder(descriptions: Vec<(String, String)>, embedder: Option<Embedder>) -> Self {
         let names = descriptions.iter().map(|(name, _)| name.clone()).collect();
         let entries = match &embedder {

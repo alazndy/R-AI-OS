@@ -138,12 +138,26 @@ pub struct CapabilityProxy {
 
 impl CapabilityProxy {
     pub fn new(store: CapabilityStore) -> Self {
-        let descriptions = store
+        let router = EdgeRouter::new(Self::descriptions(&store));
+        Self::with_router(store, router)
+    }
+
+    /// For tests that must not download the embedding model.
+    #[cfg(test)]
+    pub(crate) fn new_exact_only(store: CapabilityStore) -> Self {
+        let router = EdgeRouter::exact_only(Self::descriptions(&store));
+        Self::with_router(store, router)
+    }
+
+    fn descriptions(store: &CapabilityStore) -> Vec<(String, String)> {
+        store
             .list()
             .iter()
             .map(|c| (c.name.clone(), c.description.clone()))
-            .collect();
-        let router = EdgeRouter::new(descriptions);
+            .collect()
+    }
+
+    fn with_router(store: CapabilityStore, router: EdgeRouter) -> Self {
         let mut proxy = Self {
             store,
             router,

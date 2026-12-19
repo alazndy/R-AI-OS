@@ -10,6 +10,7 @@
 - `get_inbox` shows the current project only (`all_projects: true` for all).
 - Fixed: a removed or completed handoff that the owner had approved was still delivered.
 - `raios tasks cancel <id> [--force] [--note ...]` cancels a task and marks its plan box; a task a session holds needs `--force`. `raios tasks rm <id>` deletes unplanned work and logs it; a plan task is refused because it would return at the next import.
+- Fixed: daemon handler tests no longer download the embedding model, which made Windows CI fail when the download broke.
 
 ## Unreleased
 
