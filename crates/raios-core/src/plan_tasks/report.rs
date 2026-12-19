@@ -148,8 +148,18 @@ pub fn list_plans(conn: &Connection) -> Result<Vec<PlanSummary>> {
     Ok(plans)
 }
 
+/// Plans are stored under their canonical path (`import_plan`), so a path typed by the user
+/// (relative, with `..`, or through a symlink such as macOS `/var`) must be canonicalized too.
+fn stored_path(source_path: &str) -> String {
+    std::fs::canonicalize(source_path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| source_path.to_string())
+}
+
 /// The leaf tasks of one plan file, in file order.
 pub fn show_plan(conn: &Connection, source_path: &str) -> Result<Vec<PlanItem>> {
+    let source_path = stored_path(source_path);
+    let source_path = source_path.as_str();
     let mut st = conn.prepare(&format!(
         "SELECT t.id, t.title, t.status {LEAF_ITEMS} AND li.source_path = ?1
          ORDER BY li.display_order"
@@ -215,7 +225,9 @@ mod tests {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, P).unwrap();
         import_plan(&mut c, &p).unwrap();
-        (c, d, p.to_string_lossy().into_owned())
+        // A path that is not canonical: the commands must still find the plan.
+        let typed = d.path().join("docs/../docs/superpowers/plans/p.md");
+        (c, d, typed.to_string_lossy().into_owned())
     }
 
     #[test]
