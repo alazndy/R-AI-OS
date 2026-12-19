@@ -125,6 +125,67 @@ pub(super) fn cmd_plan(command: PlanCmd, json: bool) -> Result<()> {
                 );
             }
         }
+        PlanCmd::List => {
+            let plans = raios_core::plan_tasks::report::list_plans(&conn)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&plans)?);
+            }
+            for p in plans.iter().filter(|_| !json) {
+                let gone = if p.file_exists { "" } else { "  (file gone)" };
+                println!(
+                    "{:>3} open  {:>3} running  {:>3}/{:<3} done  {}{gone}",
+                    p.open, p.in_progress, p.completed, p.total, p.source_path
+                );
+            }
+        }
+        PlanCmd::Show { file } => {
+            let items = raios_core::plan_tasks::report::show_plan(&conn, &file)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&items)?);
+            }
+            for i in items.iter().filter(|_| !json) {
+                println!(
+                    "{:<12} {}  {}",
+                    i.status,
+                    &i.id[..i.id.len().min(8)],
+                    i.title
+                );
+            }
+        }
+        PlanCmd::Close {
+            file,
+            cancelled,
+            summary,
+            apply,
+        } => {
+            let state = if cancelled {
+                raios_contracts::TaskState::Cancelled
+            } else {
+                raios_contracts::TaskState::Completed
+            };
+            let r = raios_core::plan_tasks::report::close_plan(
+                &mut conn,
+                &file,
+                state,
+                summary.as_deref(),
+                apply,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            } else {
+                let verb = if apply { "Closed" } else { "Would close" };
+                println!(
+                    "{verb} {} tasks; {} left alone (a session works on them).{}",
+                    r.closed,
+                    r.skipped_in_progress,
+                    if apply {
+                        ""
+                    } else {
+                        " Run again with --apply."
+                    }
+                );
+            }
+        }
         PlanCmd::Import { file } => {
             let r =
                 raios_core::plan_tasks::sync::import_plan(&mut conn, std::path::Path::new(&file))?;

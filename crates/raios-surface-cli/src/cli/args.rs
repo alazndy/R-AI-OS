@@ -49,6 +49,23 @@ pub enum HandoffsCmd {
 pub enum PlanCmd {
     /// Import a plan or spec markdown file as tasks. Safe to repeat.
     Import { file: String },
+    /// List tracked plan files with their counts, most open work first.
+    List,
+    /// Show the tasks of one tracked plan file.
+    Show { file: String },
+    /// Mark every not-yet-started task of a plan as completed (or cancelled) and tick the boxes
+    /// in the file. Tasks a session works on are left alone. Shows a preview unless `--apply`.
+    Close {
+        file: String,
+        /// Close as cancelled instead of completed.
+        #[arg(long)]
+        cancelled: bool,
+        /// Evidence or reason, kept with the tasks. Say how you know the work is done.
+        #[arg(long)]
+        summary: Option<String>,
+        #[arg(long)]
+        apply: bool,
+    },
     /// Remove never-started tasks of plan files that have not changed for a while.
     /// Shows what would go; nothing is deleted without `--apply`.
     Prune {
