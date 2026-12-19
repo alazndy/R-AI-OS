@@ -120,7 +120,9 @@ fn session_entries(content: &str) -> Vec<SessionEntry> {
 fn render_session_block(entries: &[SessionEntry]) -> String {
     let mut block = format!(
         "\n{SESSION_BEGIN}\n# RAIOS WRAPPER SESSIONS\n\
-         - Tracking: `raios sessions` | `raios sessions --agent claude`\n"
+         - Tracking: `raios sessions` | `raios sessions --agent claude`\n\
+         - Tasks: `raios tasks next` | `raios tasks claim` | `raios tasks add \"...\" --attach` | \
+         finish with `raios task-update <id> --status completed --summary \"...\"`\n"
     );
     for entry in entries {
         block.push_str(&entry.render());

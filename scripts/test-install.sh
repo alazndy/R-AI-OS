@@ -122,6 +122,7 @@ fi
 echo "option parsing"
 out="$("$repo/install.sh" --help 2>&1)"; rc=$?
 check "--help prints usage and exits 0" test "$rc" = 0 -a -n "$(grep -m1 Usage <<<"$out")"
+check "--help lists --with-tray" grep -q -- --with-tray <<<"$out"
 "$repo/install.sh" --bogus >/dev/null 2>&1; rc=$?
 check "an unknown option exits 2" test "$rc" = 2
 "$repo/install.sh" --root >/dev/null 2>&1; rc=$?

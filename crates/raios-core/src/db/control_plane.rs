@@ -4,7 +4,7 @@ pub struct SchedulerTask {
     pub id: String,
     pub title: String,
     pub priority: i64,
-    /// "task_graph" | "swarm" | "file_approval" | "personal"
+    /// "plan" | "unplanned" | "task_graph" | "swarm" | "file_approval" | "personal"
     pub execution_kind: String,
     /// For task_graph: the graph_id (= plan_id). For others: None.
     pub plan_id: Option<String>,
@@ -109,7 +109,7 @@ pub struct UnifiedTaskRow {
     pub title: String,
     pub priority: i64,
     pub status: String,
-    /// "personal" | "task_graph" | "file_approval" | "swarm"
+    /// "personal" | "plan" | "unplanned" | "task_graph" | "swarm" | "file_approval"
     pub origin: String,
     pub assignee_id: Option<String>,
     pub project_name: Option<String>,
@@ -159,6 +159,8 @@ pub struct RunOverviewRow {
 
 const ORIGIN_EXPR: &str = "
     CASE
+      WHEN t.kind = 'plan' AND t.plan_id = 'unplanned' THEN 'unplanned'
+      WHEN t.kind = 'plan' THEN 'plan'
       WHEN t.plan_id IS NOT NULL THEN 'task_graph'
       WHEN EXISTS (
         SELECT 1 FROM cp_approvals ap

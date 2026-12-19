@@ -799,7 +799,7 @@ mod auth_handshake_tests {
             server_token,
             sessions: Arc::new(SessionStore::new(tmp.path().join("sessions.db"))),
             factory: Arc::new(crate::factory::Factory::new(tx)),
-            proxy: Arc::new(CapabilityProxy::new(CapabilityStore::new())),
+            proxy: Arc::new(CapabilityProxy::new_exact_only(CapabilityStore::new())),
             graph_store: Arc::new(raios_core::task_graph::GraphStore::new(
                 tmp.path().join("graph.db"),
             )),

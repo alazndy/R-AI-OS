@@ -934,7 +934,42 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
              ON activity_events(tier, id);",
     )?;
 
+    migrate_task_tracking(conn)?;
+
     Ok(())
+}
+
+/// Task tracking (plan files as tasks, claims, task runs).
+/// See docs/superpowers/specs/2026-12-17-task-tracking-design.md.
+fn migrate_task_tracking(conn: &Connection) -> Result<()> {
+    // One ALTER per call: a duplicate-column error stops the rest of a batch.
+    for alter in [
+        "ALTER TABLE cp_tasks ADD COLUMN kind TEXT",
+        "ALTER TABLE cp_task_list_items ADD COLUMN item_key TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE cp_task_list_items ADD COLUMN synced_state TEXT",
+        "ALTER TABLE cp_task_list_items ADD COLUMN note TEXT",
+        "ALTER TABLE cp_agent_runs ADD COLUMN root_run_id TEXT",
+        "ALTER TABLE cp_agent_runs ADD COLUMN parent_run_id TEXT",
+    ] {
+        let _ = conn.execute_batch(alter);
+    }
+    conn.execute_batch(
+        // cp_task_edges needs a task_graphs row, and a graph is exactly what plan tasks must not have
+        // (see "Safety of the ready queue"), so plan dependencies live in their own table.
+        "CREATE TABLE IF NOT EXISTS cp_task_deps (
+            task_id TEXT NOT NULL REFERENCES cp_tasks(id) ON DELETE CASCADE,
+            depends_on_task_id TEXT NOT NULL REFERENCES cp_tasks(id) ON DELETE CASCADE,
+            PRIMARY KEY (task_id, depends_on_task_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_cp_task_deps_dep ON cp_task_deps(depends_on_task_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_cp_task_list_items_key
+            ON cp_task_list_items(source_path, item_key) WHERE item_key <> '';
+        -- The claim: at most one running task run per task. Roots (provider 'wrapper') are exempt.
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_cp_runs_one_running_task
+            ON cp_agent_runs(task_id)
+            WHERE status = 'running' AND provider IN ('task', 'subagent');
+        CREATE INDEX IF NOT EXISTS idx_cp_runs_root ON cp_agent_runs(root_run_id);",
+    )
 }
 
 #[cfg(test)]

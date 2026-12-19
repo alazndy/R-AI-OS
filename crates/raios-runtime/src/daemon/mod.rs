@@ -4,6 +4,7 @@ pub mod git;
 pub mod handlers;
 pub mod health;
 pub mod lifecycle;
+pub mod plan_sync;
 pub mod proxy;
 pub mod scheduler;
 pub mod sentinel;

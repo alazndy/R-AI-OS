@@ -202,12 +202,30 @@ pub(super) fn cmd_mempalace(dev_ops: &Path, json: bool) {
     }
 }
 
+/// The memory-file entries plus two fields that name the project itself: `project` (the name
+/// without `/memory.md`) and `dir` (its folder). The old fields stay as they were.
+fn projects_json(files: &[raios_runtime::filebrowser::FileEntry]) -> Vec<serde_json::Value> {
+    files
+        .iter()
+        .map(|e| {
+            let mut v = serde_json::to_value(e).unwrap_or_default();
+            v["project"] = e.name.trim_end_matches("/memory.md").into();
+            v["dir"] = e
+                .path
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .into();
+            v
+        })
+        .collect()
+}
+
 pub(super) fn cmd_projects(dev_ops: &Path, json: bool) {
     let files = discover_memory_files(dev_ops, 100);
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&files).unwrap_or_default()
+            serde_json::to_string_pretty(&projects_json(&files)).unwrap_or_default()
         );
     } else {
         for entry in files {
@@ -265,5 +283,24 @@ pub(super) fn cmd_discover(dev_ops: &Path, json: bool) {
         );
     } else {
         println!("Discovery complete. Found {} projects.", projects.len());
+    }
+}
+
+#[cfg(test)]
+mod projects_json_tests {
+    use super::*;
+    use raios_runtime::filebrowser::FileEntry;
+
+    #[test]
+    fn json_keeps_old_fields_and_names_the_project() {
+        let e = FileEntry::new(
+            "GT-Launcher/main/memory.md",
+            "/p/GT-Launcher/main/memory.md",
+        );
+        let v = &projects_json(&[e])[0];
+        assert_eq!(v["name"], "GT-Launcher/main/memory.md");
+        assert_eq!(v["project"], "GT-Launcher/main");
+        assert_eq!(v["dir"], "/p/GT-Launcher/main");
+        assert!(v["path"].is_string() && v["exists"].is_boolean());
     }
 }
