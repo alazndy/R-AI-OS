@@ -111,6 +111,9 @@ pub enum TasksCmd {
         project: Option<String>,
         #[arg(long)]
         all: bool,
+        /// Also show tasks of a plan file that is a copy of one tracked in another git worktree.
+        #[arg(long)]
+        copies: bool,
     },
     /// Give a task back to ready at once.
     Release { id: String },

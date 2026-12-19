@@ -228,6 +228,18 @@ pub(super) fn cmd_plan(command: PlanCmd, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// Drop tasks of a plan file whose twin in another git worktree is the one being worked on
+/// (or is the main checkout). Display only: nothing is deleted.
+fn hide_copies(conn: &rusqlite::Connection, nodes: &mut Vec<TaskNodeDto>) {
+    let mut verdict: std::collections::HashMap<String, bool> = Default::default();
+    nodes.retain(|n| match n.source_path.as_deref() {
+        None => true,
+        Some(src) => !*verdict.entry(src.to_string()).or_insert_with(|| {
+            raios_core::plan_tasks::sync::tracked_twin(conn, std::path::Path::new(src)).is_some()
+        }),
+    });
+}
+
 pub(super) fn cmd_tasks(command: TasksCmd, json: bool) -> Result<()> {
     let mut conn = raios_core::db::open_db()?;
     match command {
@@ -269,12 +281,19 @@ pub(super) fn cmd_tasks(command: TasksCmd, json: bool) -> Result<()> {
             let id = raios_core::db::cp_task_add_unplanned(&mut conn, &root, &title, attach)?;
             println!("{id}");
         }
-        TasksCmd::List { project, all } => {
+        TasksCmd::List {
+            project,
+            all,
+            copies,
+        } => {
             let pid = project
                 .as_deref()
                 .map(|p| project_id(&conn, p))
                 .transpose()?;
-            let nodes = raios_core::db::cp_task_tree(&conn, pid, all)?;
+            let mut nodes = raios_core::db::cp_task_tree(&conn, pid, all)?;
+            if !copies {
+                hide_copies(&conn, &mut nodes);
+            }
             let idle = raios_core::db::cp_unplanned_sessions(&conn, pid)?;
             if json {
                 println!(
