@@ -14,6 +14,8 @@
 - `raios plan scan [--older-than-days N]` lists old plan files nobody tracks that still have open boxes (oldest first). It imports nothing.
 - `raios projects --json` adds `project` (name without `/memory.md`) and `dir`; old fields are unchanged.
 - `raios tasks list` hides tasks of a plan file that is a copy of one tracked in another git worktree (`--copies` shows them). Display only.
+- `./install.sh --with-tray` builds the Rust tray, installs it next to `raios` and points the desktop autostart entry at that copy.
+- Tray: a window closes itself when its tray is gone; "Başlat…" on a handoff is offered only for the one `raios run` will take (the newest open one per project and agent).
 - Fixed: daemon handler tests no longer download the embedding model, which made Windows CI fail when the download broke.
 
 ## Unreleased

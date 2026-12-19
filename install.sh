@@ -22,10 +22,12 @@ USER_UNIT_DIR="$HOME/.config/systemd/user"
 
 usage() {
   cat <<'EOF'
-Usage: ./install.sh [--root <directory>] [--no-restart]
+Usage: ./install.sh [--root <directory>] [--no-restart] [--with-tray]
 
   --root <directory>  Install binaries under <directory>/bin instead of the active Cargo/PATH root.
   --no-restart        Do not restart user services; intended for CI and staged installs.
+  --with-tray         Also build the Rust tray (tools/raios-tray-rs), install it next to raios and
+                      point the desktop autostart entry at it. Linux desktop only.
 EOF
 }
 
@@ -90,8 +92,31 @@ check_running_daemons() {
   [ "$stale" -eq 0 ]
 }
 
+# Build the tray with its own manifest (it is not part of the workspace), copy it into the same
+# directory as raios, and point the autostart entry at that copy, so removing the source tree or
+# its target/ never breaks the autostart.
+install_tray() {
+  local bin_dir="$1" target_dir="$2" autostart="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+  echo "[install] building the tray..."
+  cargo build --release --locked --manifest-path tools/raios-tray-rs/Cargo.toml \
+    --target-dir "$target_dir/raios-tray-rs"
+  install -m 755 "$target_dir/raios-tray-rs/release/raios-tray-rs" "$bin_dir/raios-tray-rs"
+  mkdir -p "$autostart"
+  cat > "$autostart/raios-tray-rs.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=raios tray
+Comment=raios tasks, handoffs and memory in the system tray
+Exec=$bin_dir/raios-tray-rs
+Icon=applications-development
+Terminal=false
+X-KDE-autostart-after=panel
+DESKTOP
+  echo "[install] tray installed: $bin_dir/raios-tray-rs (restart it to use the new build)"
+}
+
 main() {
-  local install_root_override="" restart_services=1
+  local install_root_override="" restart_services=1 with_tray=0
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -102,6 +127,10 @@ main() {
         ;;
       --no-restart)
         restart_services=0
+        shift
+        ;;
+      --with-tray)
+        with_tray=1
         shift
         ;;
       -h|--help)
@@ -141,6 +170,10 @@ main() {
   echo "[install] building and installing raios + aiosd into ${bin_dir} (replacing any existing install)..."
   cargo install --path crates/raios-surface-cli --locked --force \
     --root "$install_root" --target-dir "$target_dir"
+
+  if [ "$with_tray" -eq 1 ]; then
+    install_tray "$bin_dir" "$target_dir"
+  fi
 
   echo "[install] checking for stray raios/aiosd binaries outside ${bin_dir}..."
   local dir name

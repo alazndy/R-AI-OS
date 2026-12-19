@@ -185,6 +185,17 @@ pub fn open_handoffs(handoffs: &[Handoff]) -> Vec<&Handoff> {
         .collect()
 }
 
+/// `raios run` takes the newest open handoff of a project and agent, never a chosen one. So only
+/// that handoff may be started from the window; an older one would start the wrong work.
+pub fn is_next_handoff(h: &Handoff, handoffs: &[Handoff]) -> bool {
+    open_handoffs(handoffs).iter().all(|o| {
+        o.id == h.id
+            || o.project != h.project
+            || o.to_agent != h.to_agent
+            || o.created_at < h.created_at
+    })
+}
+
 fn state_order(s: TaskState) -> u8 {
     match s {
         TaskState::InProgress => 0,
@@ -563,6 +574,32 @@ mod tests {
             h("approved", Some("")),
         ];
         assert_eq!(open_handoffs(&all).len(), 2);
+    }
+
+    #[test]
+    fn only_the_newest_open_handoff_of_a_project_and_agent_can_start() {
+        let h = |id: &str, project: &str, at: &str| Handoff {
+            id: id.into(),
+            from_agent: "a".into(),
+            to_agent: "claude_kaira".into(),
+            project: Some(project.into()),
+            directory: None,
+            created_at: at.into(),
+            delivery_status: "approved".into(),
+            user_status: None,
+            message: "m".into(),
+        };
+        let all = [
+            h("old", "p", "2026-12-01 10:00:00"),
+            h("new", "p", "2026-12-02 10:00:00"),
+            h("other", "q", "2026-11-01 10:00:00"),
+        ];
+        assert!(!is_next_handoff(&all[0], &all));
+        assert!(is_next_handoff(&all[1], &all));
+        assert!(
+            is_next_handoff(&all[2], &all),
+            "another project is independent"
+        );
     }
 
     #[test]

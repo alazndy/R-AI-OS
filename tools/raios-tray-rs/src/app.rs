@@ -8,9 +8,9 @@ use eframe::egui::{self, Color32, RichText};
 use raios_contracts::{TaskNodeDto, TaskState};
 
 use crate::data::{
-    self, build_tree, clean_title, display_name, group_by_plan, is_cancellable, is_startable,
-    iter_tasks, open_handoffs, project_rows, stale_memory, state_label, Handoff, Node, Snapshot,
-    AGENTS, STALE_MEMORY_DAYS,
+    self, build_tree, clean_title, display_name, group_by_plan, is_cancellable, is_next_handoff,
+    is_startable, iter_tasks, open_handoffs, project_rows, stale_memory, state_label, Handoff,
+    Node, Snapshot, AGENTS, STALE_MEMORY_DAYS,
 };
 use crate::start;
 
@@ -36,6 +36,20 @@ pub fn run() -> eframe::Result {
         options,
         Box::new(|cc| Ok(Box::new(PanelApp::new(cc.egui_ctx.clone())))),
     )
+}
+
+/// Parent process id from `/proc/self/stat` (field 4, after the `(name)` that may hold spaces).
+fn parent_pid() -> Option<u32> {
+    ppid_of(&std::fs::read_to_string("/proc/self/stat").ok()?)
+}
+
+fn ppid_of(stat: &str) -> Option<u32> {
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
 }
 
 enum Event {
@@ -131,6 +145,8 @@ struct PanelApp {
     worktree: bool,
     pending: Option<Action>,
     notice: Option<(String, bool)>,
+    /// The process that started this window; when it changes, that process is gone.
+    parent: Option<u32>,
 }
 
 impl PanelApp {
@@ -145,6 +161,7 @@ impl PanelApp {
             rx,
             loading: false,
             last_refresh: None,
+            parent: parent_pid(),
             updated: String::new(),
             project: None,
             tab: Tab::Tasks,
@@ -219,6 +236,10 @@ impl PanelApp {
             .is_none_or(|t| t.elapsed() >= REFRESH_EVERY)
         {
             self.refresh();
+        }
+        // A window must not outlive the tray that opened it (the tray is restarted by an install).
+        if self.parent.is_some() && parent_pid() != self.parent {
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.ctx.request_repaint_after(Duration::from_secs(1));
     }
@@ -870,11 +891,14 @@ impl PanelApp {
                         ui.label(&h.message);
                         if open.contains(&h.id.as_str()) {
                             ui.horizontal(|ui| {
-                                let agent = start::handoff_agent(&h.to_agent);
-                                if ui
+                                let next = is_next_handoff(h, &self.snap.handoffs);
+                                let agent = start::handoff_agent(&h.to_agent).filter(|_| next);
+                                let start_btn = ui
                                     .add_enabled(agent.is_some(), primary("Başlat…"))
-                                    .clicked()
-                                {
+                                    .on_disabled_hover_text(
+                                        "Aynı projede daha yeni bir handoff var; raios run onu alır.",
+                                    );
+                                if start_btn.clicked() {
                                     if let Some(agent) = agent {
                                         chosen = Some(Action::StartHandoff {
                                             handoff: h.clone(),
@@ -940,5 +964,16 @@ impl PanelApp {
                         }
                     });
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ppid_of;
+
+    #[test]
+    fn ppid_is_read_after_a_name_with_spaces_and_parens() {
+        assert_eq!(ppid_of("42 (raios (tray) x) S 7 42 42 0"), Some(7));
+        assert_eq!(ppid_of("garbage"), None);
     }
 }
