@@ -1,0 +1,22 @@
+[package]
+name = "raios-tray-rs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "KDE tray and window for raios: projects, tasks, handoffs, memory health, start a task"
+publish = false
+
+# Its own workspace and lockfile, like tools/raios-workspace-native: the GUI stack stays out of
+# the main workspace's build and audit.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+eframe = "0.38"
+ksni = { version = "0.3.9", default-features = false, features = ["blocking", "async-io"] }
+raios-contracts = { path = "../../crates/raios-contracts" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints.clippy]
+all = "warn"

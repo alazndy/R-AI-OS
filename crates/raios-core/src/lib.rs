@@ -7,6 +7,7 @@ pub mod db;
 pub mod entities;
 pub mod lock_manager;
 pub mod mempalace;
+pub mod plan_tasks;
 pub mod product_factory;
 pub mod requirements;
 pub mod safe_io;

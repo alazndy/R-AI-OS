@@ -7,7 +7,8 @@ pub fn project_id_for_file_path(conn: &Connection, path: &str) -> Option<i64> {
         .into_iter()
         .filter_map(|project| {
             let root = project.path.replace('\\', "/");
-            target
+            // Whole path components: `/p/app-two` is not inside `/p/app`.
+            Path::new(&target)
                 .starts_with(&root)
                 .then_some((project.id, root.len()))
         })
@@ -274,4 +275,23 @@ pub fn cp_load_pending_file_change_approvals(
         .collect();
 
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sibling_with_the_same_prefix_is_not_the_project() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate_existing(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO projects (name, path) VALUES ('app', '/p/app')",
+            [],
+        )
+        .unwrap();
+        assert!(project_id_for_file_path(&conn, "/p/app").is_some());
+        assert!(project_id_for_file_path(&conn, "/p/app/src/a.rs").is_some());
+        assert!(project_id_for_file_path(&conn, "/p/app-two").is_none());
+    }
 }

@@ -263,7 +263,7 @@ The report carries `findings`, `evidence`, `edge_cases_considered`, `open_questi
 - `git diff --stat HEAD` is attached automatically — the receiving agent sees what changed without being told.
 - A new handoff to the same agent/project supersedes any still-pending one (old approval → `expired`, artifact → `superseded`, task → `cancelled`), so the queue never accumulates stale notes.
 - Delivery is real, not an unread env var: the next `raios run`/`raios task` for that agent injects the `[HANDOVER CONTEXT]` via the CLI's own prompt flag — `claude --append-system-prompt`, `codex <prompt>`, `opencode --prompt`, `agy --prompt-interactive` — and marks it consumed only once the process actually starts.
-- Visible at the terminal via the **Inbox** TUI panel (pending approvals, active runs, blocked tasks) or programmatically via the `get_inbox` MCP tool.
+- Visible at the terminal via the **Inbox** TUI panel (pending approvals, active runs, blocked tasks) or programmatically via the `get_inbox` MCP tool (current project only; pass `all_projects: true` for the whole machine).
 
 ### 🧠 Trace Memory — Local Fix Recall
 
@@ -730,6 +730,9 @@ targets = ["~/.claude/rules", "~/.antigravity/rules"]
 | `raios obsidian-sync [--vault <path>] [--dry-run]` | Regenerate the Obsidian vault (`~/Obsidian` by default) from current raios project data — one note per project, a `<category>-MOC.md` per category, and a root `Proje Atlası.md` index. Every run fully overwrites project notes/MOCs/index; manual edits made directly inside a vault note are lost on the next sync |
 | `raios task "<description>"` | Route task to best agent |
 | `raios handoff --to <agent> --status <SUCCESS\|FAILED\|BLOCKER> --msg "<text>"` | Atomic agent-to-agent handoff via the control plane |
+| `raios handoff --to claude-kaira --account <name> …` | Address one Claude account (`default` = `~/.claude`, `work` = `~/.claude-work`) |
+| `raios handoffs take <id>` | Deliver a waiting handoff into the current `raios run` session |
+| `raios handoffs hook` | Claude Code `UserPromptSubmit` hook: announces a handoff that arrived while the session was running |
 | `raios trace record/search/forget` | Store, recall, and delete local tool/session trace memory |
 | `raios trace kg-export [query]` | Export trace memory as MemPalace-compatible KG triple JSON |
 | `raios mem export-portable [output.json]` | Export all structured memory items as a portable JSON snapshot; refuses secret-like content |
