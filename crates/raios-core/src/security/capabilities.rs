@@ -92,6 +92,12 @@ pub const ALL_TOOLS: &[&str] = &[
     "locate_search",
     "factory_overview",
     "factory_execute",
+    "tasks_next",
+    "task_claim",
+    "task_release",
+    "task_complete",
+    "task_cancel",
+    "plan_list",
 ];
 
 /// Built-in capability defaults for R-AI-OS's own MCP tools. A TOML
@@ -129,6 +135,16 @@ pub fn default_for(tool: &str) -> ToolCapabilities {
         // Exact/regex search over a caller-supplied scope (path arg).
         "locate_search" => ToolCapabilities {
             fs_read: vec!["*".into()],
+            ..Default::default()
+        },
+        // Reads and updates the task tables, and ticks boxes in plan files.
+        "tasks_next" | "plan_list" => ToolCapabilities {
+            fs_read: vec!["*".into()],
+            ..Default::default()
+        },
+        "task_claim" | "task_release" | "task_complete" | "task_cancel" => ToolCapabilities {
+            fs_read: vec!["*".into()],
+            fs_write: vec!["*".into()],
             ..Default::default()
         },
         // Creates a git worktree under a caller-supplied project path.
