@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{bail, Context, Result};
-use raios_contracts::{TaskNodeDto, TaskState};
+use raios_contracts::{TaskKind, TaskNodeDto, TaskState};
 use serde::Deserialize;
 
 pub const STALE_MEMORY_DAYS: i64 = 30;
@@ -370,6 +370,24 @@ pub fn project_rows(snap: &Snapshot) -> Vec<ProjectRow> {
     out
 }
 
+/// Plan leaf tasks that need a person: failed ones, and ones marked in progress that no run holds
+/// (the session died or was released by hand). Session rows are skipped: they have no plan to fix.
+pub fn needs_attention(tasks: &[TaskNodeDto]) -> HashSet<String> {
+    let parents: HashSet<&str> = tasks
+        .iter()
+        .filter_map(|t| t.parent_id.as_deref())
+        .collect();
+    tasks
+        .iter()
+        .filter(|t| t.kind == TaskKind::Plan && !parents.contains(t.id.as_str()))
+        .filter(|t| {
+            t.state == TaskState::Failed
+                || (t.state == TaskState::InProgress && t.running_run_id.is_none())
+        })
+        .map(|t| t.id.clone())
+        .collect()
+}
+
 /// Projects whose `memory.md` is missing or older than [`STALE_MEMORY_DAYS`], worst first.
 pub fn stale_memory(reflect: &Reflect) -> Vec<&ProjectHealth> {
     let mut v: Vec<&ProjectHealth> = reflect
@@ -621,6 +639,23 @@ mod tests {
         assert_eq!(display_name("filmcraft", &r), "filmcraft");
         assert_eq!(display_name("dup", &r), "dup");
         assert_eq!(display_name("unknown", &r), "unknown");
+    }
+
+    #[test]
+    fn needs_attention_lists_failed_and_orphaned_leaf_tasks_only() {
+        let mut held = task("held", "held", TaskState::InProgress, None, None);
+        held.running_run_id = Some("run".into());
+        let tasks = vec![
+            task("failed", "f", TaskState::Failed, None, None),
+            task("orphan", "o", TaskState::InProgress, None, None),
+            held,
+            task("done", "d", TaskState::Completed, None, None),
+            task("parent", "p", TaskState::Failed, None, None),
+            task("child", "c", TaskState::Queued, None, Some("parent")),
+        ];
+        let mut got: Vec<String> = needs_attention(&tasks).into_iter().collect();
+        got.sort();
+        assert_eq!(got, ["failed", "orphan"]);
     }
 
     #[test]

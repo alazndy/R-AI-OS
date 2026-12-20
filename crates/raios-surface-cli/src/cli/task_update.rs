@@ -1,6 +1,6 @@
 use super::*;
 pub(super) fn cmd_task_update(id: &str, status: &str, json: bool) {
-    let valid = ["pending", "in_progress", "completed", "cancelled"];
+    let valid = ["pending", "in_progress", "completed", "cancelled", "failed"];
     if !valid.contains(&status) {
         if json {
             eprintln!("{{\"status\":\"error\",\"message\":\"invalid status: {status}\"}}");
@@ -111,6 +111,22 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(status, "in_progress");
+        });
+    }
+
+    #[test]
+    fn cmd_task_update_can_mark_a_non_plan_task_failed() {
+        with_temp_db(|conn| {
+            insert_task(conn, "task-1", "in_progress");
+
+            cmd_task_update("task-1", "failed", false);
+
+            let status: String = conn
+                .query_row("SELECT status FROM cp_tasks WHERE id = 'task-1'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(status, "failed");
         });
     }
 
