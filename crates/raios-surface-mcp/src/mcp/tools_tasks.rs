@@ -72,13 +72,10 @@ impl McpServer {
             .filter(|s| !s.trim().is_empty())
             .ok_or("missing summary: the next task is given it")?;
         let mut conn = raios_core::db::open_db().map_err(|e| e.to_string())?;
-        let out = raios_runtime::plan_task_ops::set_plan_task_state(
-            &mut conn,
-            id,
-            raios_contracts::TaskState::Completed,
-            Some(summary),
-        )
-        .map_err(|e| e.to_string())?;
+        // No skip flag here: an agent must not be able to bypass its own verify command.
+        let out =
+            raios_runtime::plan_task_ops::complete_plan_task(&mut conn, id, Some(summary), false)
+                .map_err(|e| e.to_string())?;
         let mut msg = format!("Task {id} completed");
         if out.swarm_ready {
             msg.push_str("; its swarm branch is ready for review");

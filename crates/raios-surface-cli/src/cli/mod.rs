@@ -335,8 +335,9 @@ pub fn run(cli: Cli) {
             id,
             status,
             summary,
+            skip_verify,
         } => {
-            if !tasks::try_plan_update(&id, &status, summary.as_deref(), cli.json) {
+            if !tasks::try_plan_update(&id, &status, summary.as_deref(), skip_verify, cli.json) {
                 cmd_task_update(&id, &status, cli.json)
             }
         }

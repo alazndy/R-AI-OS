@@ -342,7 +342,13 @@ pub(super) fn cmd_tasks(command: TasksCmd, json: bool) -> Result<()> {
 
 /// Handle `raios task-update` for plan tasks. Returns false for any other task,
 /// which keeps the old behaviour.
-pub(super) fn try_plan_update(id: &str, status: &str, summary: Option<&str>, json: bool) -> bool {
+pub(super) fn try_plan_update(
+    id: &str,
+    status: &str,
+    summary: Option<&str>,
+    skip_verify: bool,
+    json: bool,
+) -> bool {
     let Ok(mut conn) = raios_core::db::open_db() else {
         return false;
     };
@@ -369,7 +375,12 @@ pub(super) fn try_plan_update(id: &str, status: &str, summary: Option<&str>, jso
             std::process::exit(1);
         }
     };
-    match raios_runtime::plan_task_ops::set_plan_task_state(&mut conn, id, state, summary) {
+    let result = if state == TaskState::Completed {
+        raios_runtime::plan_task_ops::complete_plan_task(&mut conn, id, summary, skip_verify)
+    } else {
+        raios_runtime::plan_task_ops::set_plan_task_state(&mut conn, id, state, summary)
+    };
+    match result {
         Ok(out) => {
             if out.swarm_ready {
                 eprintln!("Swarm branch is ready for review: raios swarm list");

@@ -593,6 +593,9 @@ pub enum Commands {
         /// What was done. Stored for plan tasks and shown to the tasks that depend on this one.
         #[arg(long)]
         summary: Option<String>,
+        /// Complete without running the plan item's `(verify: ...)` command. Logged.
+        #[arg(long)]
+        skip_verify: bool,
     },
     /// Manage autonomous scheduled agent jobs
     Cron {
