@@ -1,5 +1,6 @@
 //! The window: projects on the left, tasks / handoffs / memory on the right.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -9,8 +10,8 @@ use raios_contracts::{TaskNodeDto, TaskState};
 
 use crate::data::{
     self, build_tree, clean_title, display_name, group_by_plan, is_cancellable, is_next_handoff,
-    is_startable, iter_tasks, open_handoffs, project_rows, stale_memory, state_label, Handoff,
-    Node, Snapshot, AGENTS, STALE_MEMORY_DAYS,
+    is_startable, iter_tasks, needs_attention, open_handoffs, project_rows, stale_memory,
+    state_label, Handoff, Node, Snapshot, AGENTS, STALE_MEMORY_DAYS,
 };
 use crate::start;
 
@@ -140,6 +141,8 @@ struct PanelApp {
     tab: Tab,
     search: String,
     show_done: bool,
+    only_attention: bool,
+    attention: HashSet<String>,
     selected: Option<String>,
     agent: usize,
     worktree: bool,
@@ -167,6 +170,8 @@ impl PanelApp {
             tab: Tab::Tasks,
             search: String::new(),
             show_done: false,
+            only_attention: false,
+            attention: HashSet::new(),
             selected: None,
             agent: 0,
             worktree: false,
@@ -449,6 +454,10 @@ fn leaf_tasks(nodes: &[Node]) -> Vec<&TaskNodeDto> {
     out
 }
 
+fn touches(n: &Node, ids: &HashSet<String>) -> bool {
+    ids.contains(&n.task.id) || n.children.iter().any(|c| touches(c, ids))
+}
+
 fn matches(n: &Node, needle: &str) -> bool {
     needle.is_empty()
         || n.task.title.to_lowercase().contains(needle)
@@ -633,6 +642,9 @@ impl PanelApp {
                     .margin(egui::Margin::symmetric(10, 7)),
             );
             ui.checkbox(&mut self.show_done, "Tamamlananları göster");
+            self.attention = needs_attention(self.all_tasks());
+            let label = format!("Dikkat ister ({})", self.attention.len());
+            ui.checkbox(&mut self.only_attention, label);
         });
         ui.add_space(4.0);
         let needle = self.search.trim().to_lowercase();
@@ -679,7 +691,10 @@ impl PanelApp {
                         });
                 }
                 for g in &groups {
-                    if !g.nodes.iter().any(|n| matches(n, &needle)) {
+                    if !g.nodes.iter().any(|n| matches(n, &needle))
+                        || (self.only_attention
+                            && !g.nodes.iter().any(|n| touches(n, &self.attention)))
+                    {
                         continue;
                     }
                     let total = iter_tasks(&g.nodes).len();
@@ -704,7 +719,7 @@ impl PanelApp {
     }
 
     fn node_ui(&self, ui: &mut egui::Ui, n: &Node, needle: &str, clicked: &mut Option<String>) {
-        if !matches(n, needle) {
+        if !matches(n, needle) || (self.only_attention && !touches(n, &self.attention)) {
             return;
         }
         let t = &n.task;
