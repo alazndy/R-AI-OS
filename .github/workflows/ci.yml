@@ -84,6 +84,12 @@ jobs:
           fi
           tmux new-session -d -s __ci_keepalive__ 'sleep 999999'
           tmux set-option -g exit-empty off
+      # The embedding model (~87 MB) is fetched from Hugging Face on first use. Cache it so a flaky
+      # download cannot fail the job, and so the semantic-routing tests run instead of skipping.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: crates/*/.fastembed_cache
+          key: fastembed-all-minilm-l6-v2-v1
       - run: cargo test --workspace --locked
 
   clippy:
