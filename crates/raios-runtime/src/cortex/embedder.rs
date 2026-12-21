@@ -50,7 +50,13 @@ mod real {
                 show_download_progress: true,
                 ..Default::default()
             };
-            let model = TextEmbedding::try_new(opts).context("fastembed init failed")?;
+            // fastembed 3.x panics (not Err) when the model download fails, e.g. offline. Turn that
+            // into an error so callers can fall back instead of crashing.
+            let model = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                TextEmbedding::try_new(opts)
+            }))
+            .map_err(|_| anyhow::anyhow!("fastembed init panicked (model download failed?)"))?
+            .context("fastembed init failed")?;
             Ok(Self { model })
         }
 

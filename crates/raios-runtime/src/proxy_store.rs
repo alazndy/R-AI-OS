@@ -307,7 +307,7 @@ mod tests {
     use super::*;
 
     fn make_proxy() -> CapabilityProxy {
-        CapabilityProxy::new(CapabilityStore::new())
+        CapabilityProxy::new_exact_only(CapabilityStore::new())
     }
 
     #[test]
@@ -346,7 +346,7 @@ mod tests {
             },
             platforms: vec!["claude".into()],
         });
-        let proxy = CapabilityProxy::new(store);
+        let proxy = CapabilityProxy::new_exact_only(store);
         let result = proxy
             .execute("remote_search", r#"{"query":"foo"}"#)
             .unwrap();
@@ -375,7 +375,7 @@ mod tests {
             },
             platforms: vec!["claude".into()],
         });
-        CapabilityProxy::new(store)
+        CapabilityProxy::new_exact_only(store)
     }
 
     #[test]
@@ -410,7 +410,11 @@ mod tests {
 
     #[test]
     fn route_natural_language_finds_capability() {
-        let proxy = make_proxy();
+        let proxy = CapabilityProxy::new(CapabilityStore::new());
+        if !proxy.router.has_embedder() {
+            eprintln!("skipped: embedding model unavailable");
+            return;
+        }
         let result = proxy.route("check project health", "my-project");
         assert!(result.is_ok());
     }
