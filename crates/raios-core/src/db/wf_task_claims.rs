@@ -423,6 +423,32 @@ pub fn cp_task_set_state(
     Ok(warnings)
 }
 
+/// Id of a registered project by name or path.
+pub fn cp_project_id(conn: &Connection, name_or_path: &str) -> Result<i64> {
+    let canon = std::path::Path::new(name_or_path)
+        .canonicalize()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| name_or_path.to_string());
+    conn.query_row(
+        "SELECT id FROM projects WHERE name = ?1 OR path = ?2",
+        params![name_or_path, canon],
+        |r| r.get(0),
+    )
+    .optional()?
+    .with_context(|| format!("no registered project {name_or_path}"))
+}
+
+/// Ready leaf tasks, best first as the tree orders them. `project_id` limits it to one project.
+pub fn cp_next_ready(conn: &Connection, project_id: Option<i64>) -> Result<Vec<TaskNodeDto>> {
+    let nodes = cp_task_tree(conn, project_id, false)?;
+    let has_kid: std::collections::HashSet<String> =
+        nodes.iter().filter_map(|n| n.parent_id.clone()).collect();
+    Ok(nodes
+        .into_iter()
+        .filter(|n| n.state == TaskState::Ready && !has_kid.contains(&n.id))
+        .collect())
+}
+
 /// Build the self-contained brief for one task.
 pub fn cp_task_brief(conn: &Connection, task_id: &str) -> Result<TaskBriefDto> {
     let (title, description): (String, String) = conn

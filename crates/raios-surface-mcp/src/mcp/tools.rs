@@ -77,7 +77,7 @@ impl McpServer {
     }
 
     pub(super) fn handle_tools_list(&self) -> Result<Value, String> {
-        Ok(json!({ "tools": [
+        let mut list = json!({ "tools": [
             { "name": "update_state",    "description": "Append agent progress to the memory.md of one registered project. Call this after completing any significant action.", "inputSchema": { "type": "object", "properties": { "project": {"type":"string","description":"Exact name or path of a registered project"}, "agent": {"type":"string","description":"Agent name (claude, antigravity)"}, "action": {"type":"string","description":"What was done"}, "summary": {"type":"string","description":"Detailed summary to append to memory"} }, "required": ["project","agent","action","summary"] } },
             { "name": "handover",        "description": "Hand off the current task to another agent. Use when you cannot continue or another agent is better suited. The handoff is queued: the target agent receives it at its next start in that project.", "inputSchema": { "type": "object", "properties": { "target": {"type":"string","enum":["claude_kaira","codex_kaira","opencode_kaira","antigravity_kaira"],"description":"Target agent"}, "project": {"type":"string","description":"Exact name or path of a registered project"}, "from": {"type":"string","enum":["claude_kaira","codex_kaira","opencode_kaira","antigravity_kaira"],"description":"Your agent identity (default: RAIOS_AGENT_IDENTITY)"}, "instruction": {"type":"string","description":"Specific instruction for the target agent, without credentials"}, "context": {"type":"string","description":"Summary of what has been done so far"} }, "required": ["target","project","instruction"] } },
             { "name": "add_task",        "description": "Add a new task to tasks.md", "inputSchema": { "type": "object", "properties": { "text": {"type":"string","description":"Task description"}, "agent": {"type":"string","description":"Assigned agent (optional)"}, "project": {"type":"string","description":"Project name (optional)"} }, "required": ["text"] } },
@@ -117,7 +117,12 @@ impl McpServer {
             { "name": "get_agent_stats", "description": "Per-agent performance stats aggregated from cp_agent_runs: run count, success rate, average duration, exit_reason distribution. Does not report token usage or repetition (not tracked).", "inputSchema": { "type": "object", "properties": { "agent": {"type":"string","description":"Agent identity to filter to (e.g. claude_kaira). Omit for all agents."} } } }
             ,{ "name": "factory_overview", "description": "Read the local Ocak (Product Factory) status. Returns lifecycle counts and the latest product summary; it never changes state.", "inputSchema": { "type": "object", "properties": {} } }
             ,{ "name": "factory_execute", "description": "Execute one safe, structured Ocak (Product Factory) command. Accepts the FactoryCommand JSON envelope with its mandatory idempotency_key. Drafting, intake, analysis, plan materialization, evidence and quality recording are allowed. Approvals, requirement application, cancellations and release approval are blocked and must be performed by the human owner through the Ocak UI.", "inputSchema": { "type": "object", "properties": { "command": {"type":"object","description":"A serialized FactoryCommand: {factory_command_type, payload}. Include a unique idempotency_key in payload."} }, "required": ["command"] } }
-        ]}))
+        ]});
+        // Split out: one json! literal this long hits the macro recursion limit.
+        if let Some(arr) = list["tools"].as_array_mut() {
+            arr.extend(Self::task_tool_defs());
+        }
+        Ok(list)
     }
 
     pub(super) fn handle_tools_call(&mut self, params: &Value) -> Result<Value, String> {
@@ -181,6 +186,12 @@ impl McpServer {
             "update_state" => self.tool_update_state(args),
             "handover" => self.tool_handover(args),
             "add_task" => self.tool_add_task(args),
+            "tasks_next" => self.tool_tasks_next(args),
+            "task_claim" => self.tool_task_claim(args),
+            "task_release" => self.tool_task_release(args),
+            "task_complete" => self.tool_task_complete(args),
+            "task_cancel" => self.tool_task_cancel(args),
+            "plan_list" => self.tool_plan_list(),
             "get_health" => self.tool_get_health(args),
             "list_projects" => self.tool_list_projects(args),
             "get_stats" => self.tool_get_stats(),

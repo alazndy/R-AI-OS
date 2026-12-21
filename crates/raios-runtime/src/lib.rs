@@ -23,6 +23,7 @@ pub mod kernel;
 pub mod memory_archive;
 pub mod new_project;
 pub mod obsidian;
+pub mod plan_task_ops;
 pub mod product_factory;
 pub mod proxy_store;
 pub mod radar;

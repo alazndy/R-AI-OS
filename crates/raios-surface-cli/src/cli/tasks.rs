@@ -4,20 +4,10 @@
 use super::{PlanCmd, TasksCmd};
 use anyhow::{bail, Context, Result};
 use raios_contracts::{TaskBriefDto, TaskNodeDto, TaskState};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 
 fn project_id(conn: &Connection, name_or_path: &str) -> Result<i64> {
-    let canon = std::path::Path::new(name_or_path)
-        .canonicalize()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| name_or_path.to_string());
-    conn.query_row(
-        "SELECT id FROM projects WHERE name = ?1 OR path = ?2",
-        params![name_or_path, canon],
-        |r| r.get(0),
-    )
-    .optional()?
-    .with_context(|| format!("no registered project {name_or_path}"))
+    raios_core::db::cp_project_id(conn, name_or_path)
 }
 
 fn root_run() -> Result<String> {
@@ -248,13 +238,7 @@ pub(super) fn cmd_tasks(command: TasksCmd, json: bool) -> Result<()> {
                 .as_deref()
                 .map(|p| project_id(&conn, p))
                 .transpose()?;
-            let nodes = raios_core::db::cp_task_tree(&conn, pid, false)?;
-            let has_kid: std::collections::HashSet<_> =
-                nodes.iter().filter_map(|n| n.parent_id.clone()).collect();
-            let ready: Vec<_> = nodes
-                .into_iter()
-                .filter(|n| n.state == TaskState::Ready && !has_kid.contains(&n.id))
-                .collect();
+            let ready = raios_core::db::cp_next_ready(&conn, pid)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&ready)?);
             } else if ready.is_empty() {
@@ -385,19 +369,12 @@ pub(super) fn try_plan_update(id: &str, status: &str, summary: Option<&str>, jso
             std::process::exit(1);
         }
     };
-    let result = raios_core::db::cp_task_set_state(&mut conn, id, state, summary)
-        .and_then(|w| raios_core::plan_tasks::sync::write_back(&conn, id).map(|_| w));
-    match result {
-        Ok(warnings) => {
-            if state == TaskState::Completed {
-                let store = raios_runtime::swarm::store::SwarmStore::new(raios_core::db::db_path());
-                if store
-                    .set_status_for_plan_task(id, raios_runtime::swarm::SwarmStatus::AwaitingReview)
-                {
-                    eprintln!("Swarm branch is ready for review: raios swarm list");
-                }
+    match raios_runtime::plan_task_ops::set_plan_task_state(&mut conn, id, state, summary) {
+        Ok(out) => {
+            if out.swarm_ready {
+                eprintln!("Swarm branch is ready for review: raios swarm list");
             }
-            for w in warnings {
+            for w in out.warnings {
                 eprintln!("warning: {w}");
             }
             if json {

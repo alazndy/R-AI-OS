@@ -10,6 +10,7 @@ mod tools_dev;
 mod tools_factory;
 mod tools_git;
 mod tools_swarm;
+mod tools_tasks;
 mod tools_workspace;
 
 use anyhow::Result;
@@ -190,7 +191,8 @@ impl McpServer {
                 "create_swarm_task","list_swarm_tasks","approve_swarm_task",
                 "route_capability","list_evolution_candidates","promote_evolution_candidate",
                 "get_agent_stats","factory_overview","factory_execute","steer_agent","agent_doctor",
-                "locate_search"
+                "locate_search",
+                "tasks_next","task_claim","task_release","task_complete","task_cancel","plan_list"
             ]
         })
     }
