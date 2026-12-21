@@ -37,6 +37,32 @@ fn claude_account_name(config_dir: Option<&std::ffi::OsStr>) -> String {
     .to_string()
 }
 
+/// Who a handoff is for. `session` is the wrapper run id of one running session; when it is set,
+/// no other session may be offered the handoff. See
+/// docs/superpowers/specs/2026-12-21-handoff-to-session-design.md. Skeleton: not used yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HandoffAddress<'a> {
+    pub account: Option<&'a str>,
+    pub session: Option<&'a str>,
+}
+
+/// The running session `run_id` names, or an error that tells the sender why it cannot be used
+/// (unknown, not running, other project). Skeleton: not built yet.
+pub fn handoff_target_session(
+    _conn: &Connection,
+    _run_id: &str,
+    _project_path: &str,
+) -> anyhow::Result<HandoffSession> {
+    anyhow::bail!("handoff to a session: not built yet")
+}
+
+/// A running session found by its run id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoffSession {
+    pub run_id: String,
+    pub agent: String,
+}
+
 pub fn cp_list_handoffs(
     conn: &Connection,
     all: bool,
