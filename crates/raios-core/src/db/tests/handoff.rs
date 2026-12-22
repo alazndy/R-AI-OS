@@ -1044,21 +1044,25 @@ fn a_session_handoff_reaches_only_that_run_and_never_replaces_other_handoffs() {
 #[test]
 fn a_handoff_to_a_session_is_refused_unless_that_session_runs_in_this_project() {
     let conn = in_memory();
+    // Built from the temp dir so the path is absolute on Windows too.
+    let temp = std::env::temp_dir();
+    let repo = temp.join("repo").to_string_lossy().into_owned();
+    let elsewhere = temp.join("elsewhere").to_string_lossy().into_owned();
     let (task, run) =
-        cp_session_start_in_workspace(&conn, "claude_kaira", None, "/repo", None).unwrap();
+        cp_session_start_in_workspace(&conn, "claude_kaira", None, &repo, None).unwrap();
     let (_, other_project) =
-        cp_session_start_in_workspace(&conn, "claude_kaira", None, "/elsewhere", None).unwrap();
+        cp_session_start_in_workspace(&conn, "claude_kaira", None, &elsewhere, None).unwrap();
 
-    let found = handoff_target_session(&conn, &run, "/repo").unwrap();
+    let found = handoff_target_session(&conn, &run, &repo).unwrap();
     assert_eq!(
         (found.run_id.as_str(), found.agent.as_str()),
         (run.as_str(), "claude_kaira")
     );
-    assert!(handoff_target_session(&conn, "no-such-run", "/repo").is_err());
-    assert!(handoff_target_session(&conn, &other_project, "/repo").is_err());
+    assert!(handoff_target_session(&conn, "no-such-run", &repo).is_err());
+    assert!(handoff_target_session(&conn, &other_project, &repo).is_err());
 
     cp_session_end(&conn, &task, &run, true).unwrap();
-    let error = handoff_target_session(&conn, &run, "/repo").unwrap_err();
+    let error = handoff_target_session(&conn, &run, &repo).unwrap_err();
     assert!(error.to_string().contains("not running"), "{error}");
 }
 
