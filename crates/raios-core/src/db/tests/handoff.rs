@@ -967,3 +967,105 @@ fn an_account_handoff_reaches_only_that_account_and_replaces_only_its_own() {
     assert_eq!(waiting("work").as_deref(), Some("newer work"));
     assert_eq!(waiting("default").as_deref(), Some("for default"));
 }
+
+fn send_to(
+    conn: &Connection,
+    account: Option<&str>,
+    session: Option<&str>,
+    msg: &str,
+) -> raios_core::control_plane::HandoffWorkflowIds {
+    create_handoff_workflow_for_address(
+        conn,
+        HandoffWorkflowInput {
+            project_path: "/repo",
+            from_agent: "codex_kaira",
+            to_agent: "claude_kaira",
+            status: "SUCCESS",
+            msg,
+            diff_stat: None,
+            report: None,
+        },
+        &HandoffAddress { account, session },
+        &HandoffAddress::default(),
+    )
+    .unwrap()
+}
+
+fn waiting_for(conn: &Connection, account: Option<&str>, session: Option<&str>) -> Option<String> {
+    cp_take_pending_handoff_for_address(
+        conn,
+        "/repo",
+        "claude_kaira",
+        &HandoffAddress { account, session },
+    )
+    .unwrap()
+    .map(|ctx| ctx.context_summary)
+}
+
+#[test]
+fn a_session_handoff_reaches_only_that_run_and_never_replaces_other_handoffs() {
+    let conn = in_memory();
+    send_to(&conn, Some("work"), None, "for the account");
+    send_to(&conn, Some("work"), Some("run-a"), "for run a");
+
+    assert_eq!(
+        waiting_for(&conn, Some("work"), Some("run-a")).as_deref(),
+        Some("for run a")
+    );
+    // Same account and project, another session: it sees only the account handoff.
+    assert_eq!(
+        waiting_for(&conn, Some("work"), Some("run-b")).as_deref(),
+        Some("for the account")
+    );
+    assert_eq!(
+        waiting_for(&conn, Some("work"), None).as_deref(),
+        Some("for the account")
+    );
+
+    // A newer account handoff does not replace the session one, and a newer session
+    // handoff replaces only the one for the same run.
+    send_to(&conn, Some("work"), None, "newer account");
+    send_to(&conn, Some("work"), Some("run-b"), "for run b");
+    send_to(&conn, Some("work"), Some("run-a"), "newer for run a");
+    assert_eq!(
+        waiting_for(&conn, Some("work"), Some("run-a")).as_deref(),
+        Some("newer for run a")
+    );
+    assert_eq!(
+        waiting_for(&conn, Some("work"), Some("run-b")).as_deref(),
+        Some("for run b")
+    );
+    assert_eq!(
+        waiting_for(&conn, Some("work"), Some("run-c")).as_deref(),
+        Some("newer account")
+    );
+}
+
+#[test]
+fn a_handoff_to_a_session_is_refused_unless_that_session_runs_in_this_project() {
+    let conn = in_memory();
+    let (task, run) =
+        cp_session_start_in_workspace(&conn, "claude_kaira", None, "/repo", None).unwrap();
+    let (_, other_project) =
+        cp_session_start_in_workspace(&conn, "claude_kaira", None, "/elsewhere", None).unwrap();
+
+    let found = handoff_target_session(&conn, &run, "/repo").unwrap();
+    assert_eq!(
+        (found.run_id.as_str(), found.agent.as_str()),
+        (run.as_str(), "claude_kaira")
+    );
+    assert!(handoff_target_session(&conn, "no-such-run", "/repo").is_err());
+    assert!(handoff_target_session(&conn, &other_project, "/repo").is_err());
+
+    cp_session_end(&conn, &task, &run, true).unwrap();
+    let error = handoff_target_session(&conn, &run, "/repo").unwrap_err();
+    assert!(error.to_string().contains("not running"), "{error}");
+}
+
+#[test]
+fn the_list_shows_the_session_a_handoff_is_addressed_to() {
+    let conn = in_memory();
+    send_to(&conn, None, Some("run-a"), "for run a");
+    let rows = cp_list_handoffs(&conn, false, None, 10).unwrap();
+    assert_eq!(rows[0].session.as_deref(), Some("run-a"));
+}

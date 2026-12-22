@@ -233,6 +233,7 @@ pub fn run(cli: Cli) {
         } => new::cmd_task(&description, project, agent),
         Commands::Handoff {
             to,
+            to_session,
             status,
             msg,
             report,
@@ -247,8 +248,18 @@ pub fn run(cli: Cli) {
                 std::process::exit(1);
             }
             let project_path = resolve_project_path(project, &cfg.dev_ops_path);
-            handoff::cmd_handoff(to, status, msg, report, account, &project_path, cli.json);
-            if run {
+            handoff::cmd_handoff(
+                to,
+                to_session,
+                status,
+                msg,
+                report,
+                account,
+                &project_path,
+                cli.json,
+            );
+            // clap makes `--run` and `--to-session` exclusive, so `to` is set here.
+            if let (true, Some(to)) = (run, to) {
                 let agent = match to {
                     HandoffTarget::ClaudeKaira => "claude",
                     HandoffTarget::CodexKaira => "codex",

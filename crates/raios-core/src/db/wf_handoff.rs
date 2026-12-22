@@ -15,6 +15,8 @@ pub struct HandoffListRow {
     pub message: String,
     /// Claude account the handoff is addressed to; `None` for any session of the agent.
     pub account: Option<String>,
+    /// Run id of the one session the handoff is addressed to; `None` for any session.
+    pub session: Option<String>,
 }
 
 /// The account a session of `identity` runs under. Only Claude has several: one per
@@ -39,21 +41,11 @@ fn claude_account_name(config_dir: Option<&std::ffi::OsStr>) -> String {
 
 /// Who a handoff is for. `session` is the wrapper run id of one running session; when it is set,
 /// no other session may be offered the handoff. See
-/// docs/superpowers/specs/2026-12-21-handoff-to-session-design.md. Skeleton: not used yet.
+/// docs/superpowers/specs/2026-12-21-handoff-to-session-design.md.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HandoffAddress<'a> {
     pub account: Option<&'a str>,
     pub session: Option<&'a str>,
-}
-
-/// The running session `run_id` names, or an error that tells the sender why it cannot be used
-/// (unknown, not running, other project). Skeleton: not built yet.
-pub fn handoff_target_session(
-    _conn: &Connection,
-    _run_id: &str,
-    _project_path: &str,
-) -> anyhow::Result<HandoffSession> {
-    anyhow::bail!("handoff to a session: not built yet")
 }
 
 /// A running session found by its run id.
@@ -61,6 +53,46 @@ pub fn handoff_target_session(
 pub struct HandoffSession {
     pub run_id: String,
     pub agent: String,
+}
+
+/// The running session `run_id` names, or an error that tells the sender why it cannot be used
+/// (unknown, not running, other project). The full run id is required: a prefix could match
+/// another session later.
+pub fn handoff_target_session(
+    conn: &Connection,
+    run_id: &str,
+    project_path: &str,
+) -> anyhow::Result<HandoffSession> {
+    let row: Option<(String, String, Option<String>)> = conn
+        .query_row(
+            "SELECT r.agent_name, r.status, COALESCE(j.workspace_root, c.workspace_root)
+             FROM cp_agent_runs r
+             LEFT JOIN cp_wrapper_resume j ON j.agent_run_id = r.id
+             LEFT JOIN cp_run_contracts c ON c.id = r.run_contract_id
+             WHERE r.provider = 'wrapper' AND r.id = ?1",
+            [run_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((agent, status, root)) = row else {
+        anyhow::bail!("no session with run id {run_id} (see `raios sessions --active`)");
+    };
+    if status != "running" {
+        anyhow::bail!("session {run_id} is not running (status: {status})");
+    }
+    let same_project = |path: &str| {
+        std::path::Path::new(path)
+            .canonicalize()
+            .unwrap_or_else(|_| path.into())
+    };
+    let project = same_project(project_path);
+    if !root.is_some_and(|root| same_project(&root).starts_with(&project)) {
+        anyhow::bail!("session {run_id} works in another project");
+    }
+    Ok(HandoffSession {
+        run_id: run_id.to_string(),
+        agent,
+    })
 }
 
 pub fn cp_list_handoffs(
@@ -72,7 +104,8 @@ pub fn cp_list_handoffs(
     let mut query = conn.prepare(
         "SELECT ap.id,r.agent_name,t.assignee_id,p.name,c.workspace_root,ap.requested_at,ap.status,
                 json_extract(a.metadata_json,'$.user_status'),ap.reason,
-                json_extract(a.metadata_json,'$.account')
+                json_extract(a.metadata_json,'$.account'),
+                json_extract(a.metadata_json,'$.session')
          FROM cp_approvals ap JOIN cp_tasks t ON t.id=ap.task_id
          JOIN cp_agent_runs r ON r.id=ap.agent_run_id AND r.task_id=t.id
          JOIN cp_artifacts a ON a.id=ap.artifact_id AND a.task_id=t.id AND a.agent_run_id=r.id
@@ -97,6 +130,7 @@ pub fn cp_list_handoffs(
                 user_status: r.get(7)?,
                 message: r.get(8)?,
                 account: r.get(9)?,
+                session: r.get(10)?,
             })
         })?
         .collect();
@@ -208,8 +242,30 @@ pub fn create_handoff_workflow_for_account(
     to_account: Option<&str>,
     from_account: Option<&str>,
 ) -> Result<raios_core::control_plane::HandoffWorkflowIds> {
+    create_handoff_workflow_for_address(
+        conn,
+        input,
+        &HandoffAddress {
+            account: to_account,
+            session: None,
+        },
+        &HandoffAddress {
+            account: from_account,
+            session: None,
+        },
+    )
+}
+
+/// A handoff addressed to an account and/or one running session. `from` is the sender's own
+/// address, used to acknowledge the handoff that the sender itself was working on.
+pub fn create_handoff_workflow_for_address(
+    conn: &Connection,
+    input: HandoffWorkflowInput<'_>,
+    to: &HandoffAddress<'_>,
+    from: &HandoffAddress<'_>,
+) -> Result<raios_core::control_plane::HandoffWorkflowIds> {
     let tx = conn.unchecked_transaction()?;
-    let ids = create_in_tx(&tx, input, to_account, from_account)?;
+    let ids = create_in_tx(&tx, input, to, from)?;
     tx.commit()?;
     Ok(ids)
 }
@@ -221,15 +277,21 @@ pub fn create_handoff_workflow_in_tx(
     conn: &Connection,
     input: HandoffWorkflowInput<'_>,
 ) -> Result<raios_core::control_plane::HandoffWorkflowIds> {
-    create_in_tx(conn, input, None, None)
+    create_in_tx(
+        conn,
+        input,
+        &HandoffAddress::default(),
+        &HandoffAddress::default(),
+    )
 }
 
 fn create_in_tx(
     conn: &Connection,
     input: HandoffWorkflowInput<'_>,
-    to_account: Option<&str>,
-    from_account: Option<&str>,
+    to: &HandoffAddress<'_>,
+    from: &HandoffAddress<'_>,
 ) -> Result<raios_core::control_plane::HandoffWorkflowIds> {
+    let (to_account, to_session) = (to.account, to.session);
     let HandoffWorkflowInput {
         project_path,
         from_agent,
@@ -289,6 +351,9 @@ fn create_in_tx(
     if let Some(account) = to_account {
         metadata_value["account"] = account.into();
     }
+    if let Some(session) = to_session {
+        metadata_value["session"] = session.into();
+    }
     let metadata_json = metadata_value.to_string();
 
     // The caller owns the transaction; `tx` aliases it so the statements below are unchanged.
@@ -299,7 +364,7 @@ fn create_in_tx(
     // returned. Scope to this exact project/path and sender, never global inbox.
     if status_lc == "success" {
         if let Some(incoming) =
-            select_pending_handoff(tx, project_id, Some(project_path), from_agent, from_account)?
+            select_pending_handoff(tx, project_id, Some(project_path), from_agent, from)?
         {
             cp_mark_handoff_delivered(tx, &incoming.approval_id, from_agent)?;
         }
@@ -326,8 +391,16 @@ fn create_in_tx(
                )))
            )
            AND task_id IN (SELECT task_id FROM cp_artifacts WHERE kind = 'handover_note'
-               AND COALESCE(json_extract(metadata_json,'$.account'),'') = COALESCE(?5,''))",
-        params![now, to_agent, project_id, project_path, to_account],
+               AND COALESCE(json_extract(metadata_json,'$.account'),'') = COALESCE(?5,'')
+               AND COALESCE(json_extract(metadata_json,'$.session'),'') = COALESCE(?6,''))",
+        params![
+            now,
+            to_agent,
+            project_id,
+            project_path,
+            to_account,
+            to_session
+        ],
     )?;
     tx.execute(
         "UPDATE cp_artifacts
@@ -340,8 +413,9 @@ fn create_in_tx(
                )))
            )
            AND task_id IN (SELECT task_id FROM cp_artifacts WHERE kind = 'handover_note'
-               AND COALESCE(json_extract(metadata_json,'$.account'),'') = COALESCE(?4,''))",
-        params![to_agent, project_id, project_path, to_account],
+               AND COALESCE(json_extract(metadata_json,'$.account'),'') = COALESCE(?4,'')
+               AND COALESCE(json_extract(metadata_json,'$.session'),'') = COALESCE(?5,''))",
+        params![to_agent, project_id, project_path, to_account, to_session],
     )?;
     tx.execute(
         "UPDATE cp_agent_runs
@@ -354,8 +428,16 @@ fn create_in_tx(
                )))
            )
            AND task_id IN (SELECT task_id FROM cp_artifacts WHERE kind = 'handover_note'
-               AND COALESCE(json_extract(metadata_json,'$.account'),'') = COALESCE(?5,''))",
-        params![now, to_agent, project_id, project_path, to_account],
+               AND COALESCE(json_extract(metadata_json,'$.account'),'') = COALESCE(?5,'')
+               AND COALESCE(json_extract(metadata_json,'$.session'),'') = COALESCE(?6,''))",
+        params![
+            now,
+            to_agent,
+            project_id,
+            project_path,
+            to_account,
+            to_session
+        ],
     )?;
     tx.execute(
         "UPDATE cp_tasks
@@ -367,8 +449,16 @@ fn create_in_tx(
                    SELECT task_id FROM cp_run_contracts WHERE workspace_root = ?4
                )))
            AND id IN (SELECT task_id FROM cp_artifacts WHERE kind = 'handover_note'
-               AND COALESCE(json_extract(metadata_json,'$.account'),'') = COALESCE(?5,''))",
-        params![now, to_agent, project_id, project_path, to_account],
+               AND COALESCE(json_extract(metadata_json,'$.account'),'') = COALESCE(?5,'')
+               AND COALESCE(json_extract(metadata_json,'$.session'),'') = COALESCE(?6,''))",
+        params![
+            now,
+            to_agent,
+            project_id,
+            project_path,
+            to_account,
+            to_session
+        ],
     )?;
 
     tx.execute(
@@ -427,7 +517,7 @@ pub fn cp_take_pending_handoff(
     project_id: Option<i64>,
     to_agent: &str,
 ) -> Result<Option<raios_core::control_plane::HandoffContext>> {
-    select_pending_handoff(conn, project_id, None, to_agent, None)
+    select_pending_handoff(conn, project_id, None, to_agent, &HandoffAddress::default())
 }
 
 /// Scope delivery to a directory even when it has not been registered yet.
@@ -447,12 +537,31 @@ pub fn cp_take_pending_handoff_for_account(
     to_agent: &str,
     account: Option<&str>,
 ) -> Result<Option<raios_core::control_plane::HandoffContext>> {
+    cp_take_pending_handoff_for_address(
+        conn,
+        project_path,
+        to_agent,
+        &HandoffAddress {
+            account,
+            session: None,
+        },
+    )
+}
+
+/// Like [`cp_take_pending_handoff_for_account`], for a session with a run id: it also sees the
+/// handoffs addressed to that run id, and never those addressed to another session.
+pub fn cp_take_pending_handoff_for_address(
+    conn: &Connection,
+    project_path: &str,
+    to_agent: &str,
+    address: &HandoffAddress<'_>,
+) -> Result<Option<raios_core::control_plane::HandoffContext>> {
     select_pending_handoff(
         conn,
         project_id_for_file_path(conn, project_path),
         Some(project_path),
         to_agent,
-        account,
+        address,
     )
 }
 
@@ -461,7 +570,7 @@ fn select_pending_handoff(
     project_id: Option<i64>,
     project_path: Option<&str>,
     to_agent: &str,
-    account: Option<&str>,
+    address: &HandoffAddress<'_>,
 ) -> Result<Option<raios_core::control_plane::HandoffContext>> {
     let row = conn
         .query_row(
@@ -483,9 +592,11 @@ fn select_pending_handoff(
                     OR (?2 IS NULL AND contract.workspace_root = ?3))
                AND (json_extract(art.metadata_json,'$.account') IS NULL
                     OR json_extract(art.metadata_json,'$.account') = ?4)
-             ORDER BY ap.requested_at DESC
+               AND (json_extract(art.metadata_json,'$.session') IS NULL
+                    OR json_extract(art.metadata_json,'$.session') = ?5)
+             ORDER BY json_extract(art.metadata_json,'$.session') = ?5 DESC, ap.requested_at DESC
              LIMIT 1",
-            params![to_agent, project_id, project_path, account],
+            params![to_agent, project_id, project_path, address.account, address.session],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,

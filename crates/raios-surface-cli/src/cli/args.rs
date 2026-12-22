@@ -23,6 +23,12 @@ pub struct Cli {
     pub remote: Option<String>,
 }
 
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookEvent {
+    UserPrompt,
+    PostTool,
+}
+
 #[derive(Subcommand)]
 pub enum HandoffsCmd {
     /// List handoffs across projects (removed records require --all).
@@ -39,8 +45,12 @@ pub enum HandoffsCmd {
     Done { id: String },
     /// Remove a handoff from the queue and default list, preserving its history.
     Remove { id: String },
-    /// Claude Code `UserPromptSubmit` hook: announce a handoff waiting for this session.
-    Hook,
+    /// Claude Code hook: announce a handoff waiting for this session.
+    Hook {
+        /// Hook event: `user-prompt` prints text, `post-tool` prints `additionalContext` JSON.
+        #[arg(long, value_enum, default_value = "user-prompt")]
+        event: HookEvent,
+    },
     /// Deliver a waiting handoff into this `raios run` session.
     Take { id: String },
 }
@@ -405,8 +415,11 @@ pub enum Commands {
     /// Atomically hand a task off to another agent via the control plane (no STATE.json)
     Handoff {
         /// Target agent identity
-        #[arg(long)]
-        to: HandoffTarget,
+        #[arg(long, required_unless_present = "to_session")]
+        to: Option<HandoffTarget>,
+        /// Run id of one running session (`RUN` in `raios sessions --active`) that must receive it.
+        #[arg(long, conflicts_with_all = ["to", "account", "run"])]
+        to_session: Option<String>,
         /// Outcome of the work being handed off
         #[arg(long)]
         status: HandoffStatus,

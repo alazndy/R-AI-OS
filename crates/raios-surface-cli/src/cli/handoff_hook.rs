@@ -9,20 +9,34 @@ use std::path::Path;
 struct Session {
     agent: String,
     account: Option<String>,
+    /// Wrapper run id; a handoff addressed to it is offered to this session only.
+    run_id: Option<String>,
     project: String,
+}
+
+impl Session {
+    fn address(&self) -> raios_core::db::HandoffAddress<'_> {
+        raios_core::db::HandoffAddress {
+            account: self.account.as_deref(),
+            session: self.run_id.as_deref(),
+        }
+    }
 }
 
 fn session() -> Option<Session> {
     let agent = std::env::var("RAIOS_WRAPPER_AGENT").ok()?;
     Some(Session {
         account: raios_core::db::handoff_account(&agent),
+        run_id: std::env::var("RAIOS_WRAPPER_RUN_ID").ok(),
         agent,
         project: std::env::var("RAIOS_WRAPPER_PROJECT_PATH").ok()?,
     })
 }
 
-/// The `UserPromptSubmit` hook. Silent on every failure: it must never block the user.
-pub(super) fn cmd_hook() {
+/// The `UserPromptSubmit` and `PostToolUse` hooks. Silent on every failure: it must never
+/// block the user. `PostToolUse` needs JSON with `additionalContext`; the prompt hook prints
+/// plain text.
+pub(super) fn cmd_hook(post_tool: bool) {
     let notes = std::env::var_os("RAIOS_WRAPPER_NOTE_DIR");
     // Without a place for the marker the notice would repeat on every prompt.
     let (Some(session), Some(notes)) = (session(), notes) else {
@@ -32,7 +46,15 @@ pub(super) fn cmd_hook() {
         return;
     };
     if let Some(text) = notice(&conn, &session, Path::new(&notes)) {
-        println!("{text}");
+        if post_tool {
+            println!(
+                "{}",
+                serde_json::json!({"hookSpecificOutput":
+                    {"hookEventName": "PostToolUse", "additionalContext": text}})
+            );
+        } else {
+            println!("{text}");
+        }
     }
 }
 
@@ -61,11 +83,11 @@ fn one_line(text: &str, max: usize) -> String {
 }
 
 fn notice(conn: &Connection, session: &Session, notes: &Path) -> Option<String> {
-    let ctx = raios_core::db::cp_take_pending_handoff_for_account(
+    let ctx = raios_core::db::cp_take_pending_handoff_for_address(
         conn,
         &session.project,
         &session.agent,
-        session.account.as_deref(),
+        &session.address(),
     )
     .ok()??;
     let id = &ctx.approval_id;
@@ -94,11 +116,11 @@ fn notice(conn: &Connection, session: &Session, notes: &Path) -> Option<String> 
 fn take(conn: &Connection, session: &Session, id: &str) -> anyhow::Result<String> {
     // Immediate: of two sessions racing, the second sees the first one's delivery.
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    let ctx = raios_core::db::cp_take_pending_handoff_for_account(
+    let ctx = raios_core::db::cp_take_pending_handoff_for_address(
         &tx,
         &session.project,
         &session.agent,
-        session.account.as_deref(),
+        &session.address(),
     )?
     .filter(|ctx| ctx.approval_id == id);
     let Some(ctx) = ctx else {
@@ -143,6 +165,7 @@ mod tests {
         let session = Session {
             agent: "claude_kaira".into(),
             account: None,
+            run_id: None,
             project: "/repo".into(),
         };
         (conn, session, ids.approval_id)
@@ -169,11 +192,13 @@ mod tests {
         let other_agent = Session {
             agent: "opencode_kaira".into(),
             account: None,
+            run_id: None,
             project: "/repo".into(),
         };
         let other_project = Session {
             agent: "claude_kaira".into(),
             account: None,
+            run_id: None,
             project: "/elsewhere".into(),
         };
         assert!(take(&conn, &other_agent, &id).is_err());
@@ -181,5 +206,41 @@ mod tests {
         assert!(take(&conn, &session, "wrong-id").is_err());
         assert!(take(&conn, &session, &id).unwrap().contains("the work"));
         assert!(take(&conn, &session, &id).is_err());
+    }
+
+    #[test]
+    fn a_session_handoff_is_announced_to_that_run_only_and_once() {
+        let (conn, _, _) = setup("for everyone");
+        raios_core::db::create_handoff_workflow_for_address(
+            &conn,
+            raios_core::db::HandoffWorkflowInput {
+                project_path: "/repo",
+                from_agent: "codex_kaira",
+                to_agent: "claude_kaira",
+                status: "success",
+                msg: "GOAL: only run a",
+                diff_stat: None,
+                report: None,
+            },
+            &raios_core::db::HandoffAddress {
+                account: None,
+                session: Some("run-a"),
+            },
+            &raios_core::db::HandoffAddress::default(),
+        )
+        .unwrap();
+        let session = |run: &str| Session {
+            agent: "claude_kaira".into(),
+            account: None,
+            run_id: Some(run.into()),
+            project: "/repo".into(),
+        };
+        let notes = tempfile::tempdir().unwrap();
+        let text = notice(&conn, &session("run-a"), notes.path()).unwrap();
+        assert!(text.contains("only run a"));
+        // Both hook events share the marker, so the second one stays silent.
+        assert!(notice(&conn, &session("run-a"), notes.path()).is_none());
+        let other = notice(&conn, &session("run-b"), notes.path()).unwrap();
+        assert!(other.contains("for everyone") && !other.contains("only run a"));
     }
 }
