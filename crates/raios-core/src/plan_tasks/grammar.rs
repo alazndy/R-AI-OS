@@ -21,6 +21,8 @@ pub struct PlanItem {
     pub after: Vec<String>,
     /// `(agent: codex)` hint.
     pub agent_hint: Option<String>,
+    /// `(verify: cargo test -p x)`: run before the task may be completed. Only the item's own marker.
+    pub verify: Option<String>,
     /// `files: a.rs, b.rs` line under the item.
     pub files: Vec<String>,
     /// 1-based line of the item, for warnings and marker rewrites.
@@ -48,6 +50,7 @@ struct Raw {
     parallel: bool,
     after_nums: Vec<usize>,
     agent_hint: Option<String>,
+    verify: Option<String>,
     files: Vec<String>,
     line: usize,
     parent: Option<usize>,
@@ -91,9 +94,9 @@ fn annotations(
     title: &str,
     line: usize,
     warnings: &mut Vec<String>,
-) -> (String, bool, Vec<usize>, Option<String>) {
+) -> (String, bool, Vec<usize>, Option<String>, Option<String>) {
     let mut t = title.trim().to_string();
-    let (mut parallel, mut after, mut agent) = (false, Vec::new(), None);
+    let (mut parallel, mut after, mut agent, mut verify) = (false, Vec::new(), None, None);
     while t.ends_with(')') {
         let Some(open) = t.rfind('(') else { break };
         let inner = t[open + 1..t.len() - 1].trim().to_string();
@@ -112,13 +115,19 @@ fn annotations(
             if !v.is_empty() {
                 agent = Some(v.to_string());
             }
+        } else if lower.starts_with("verify:") {
+            // Keep the case of the command; `lower` is only for matching the marker.
+            let v = inner["verify:".len()..].trim();
+            if !v.is_empty() {
+                verify = Some(v.to_string());
+            }
         } else {
             break;
         }
         t.truncate(open);
         t = t.trim_end().to_string();
     }
-    (t, parallel, after, agent)
+    (t, parallel, after, agent, verify)
 }
 
 fn files_line(line: &str) -> Option<Vec<String>> {
@@ -158,7 +167,7 @@ pub fn parse_plan(text: &str) -> ParsedPlan {
                 out.title = Some(raw_title.to_string());
                 continue;
             }
-            let (title, parallel, after_nums, agent_hint) =
+            let (title, parallel, after_nums, agent_hint, verify) =
                 annotations(raw_title, n, &mut out.warnings);
             while stack.last().is_some_and(|&p| raws[p].level >= hashes) {
                 stack.pop();
@@ -171,6 +180,7 @@ pub fn parse_plan(text: &str) -> ParsedPlan {
                 parallel,
                 after_nums,
                 agent_hint,
+                verify,
                 files: vec![],
                 line: n,
                 parent: stack.last().copied(),
@@ -183,7 +193,8 @@ pub fn parse_plan(text: &str) -> ParsedPlan {
                     .push(format!("{n}: unknown checkbox marker [{c}]"));
                 continue;
             };
-            let (title, parallel, after_nums, agent_hint) = annotations(body, n, &mut out.warnings);
+            let (title, parallel, after_nums, agent_hint, verify) =
+                annotations(body, n, &mut out.warnings);
             let level = 100 + indent;
             while stack
                 .last()
@@ -200,6 +211,7 @@ pub fn parse_plan(text: &str) -> ParsedPlan {
                 parallel,
                 after_nums,
                 agent_hint,
+                verify,
                 files: vec![],
                 line: n,
                 parent,
@@ -289,6 +301,7 @@ pub fn parse_plan(text: &str) -> ParsedPlan {
             parallel: r.parallel,
             after,
             agent_hint: r.agent_hint.clone(),
+            verify: r.verify.clone(),
             files: r.files.clone(),
             line: r.line,
         });
@@ -328,6 +341,16 @@ mod tests {
     use super::*;
 
     const PLAN: &str = "# Plan X\n\n## A schema\n- [x] one\n- [~] two\n- [ ] three (parallel)\n\n## B parser (agent: codex)\nfiles: a.rs, `b.rs`\n- [ ] p1\n  - [ ] p1a\n- [ ] p2 (after: 1)\n\n## C docs (after: 1)\n- [-] d\n\n## Notes\nno boxes here\n```\n## not a heading\n- [ ] not a task\n```\n";
+
+    #[test]
+    fn verify_marker_keeps_the_command_as_written() {
+        let p = parse_plan("# P\n- [ ] build it (verify: cargo test -p Raios-Core) (agent: codex)\n- [ ] no marker\n");
+        let it = &p.items[0];
+        assert_eq!(it.verify.as_deref(), Some("cargo test -p Raios-Core"));
+        assert_eq!(it.agent_hint.as_deref(), Some("codex"));
+        assert_eq!(it.title, "build it");
+        assert_eq!(p.items[1].verify, None);
+    }
 
     fn item<'a>(p: &'a ParsedPlan, key: &str) -> &'a PlanItem {
         p.items
