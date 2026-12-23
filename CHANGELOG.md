@@ -9,6 +9,7 @@
 - New OpenCode plugin `raios-inbox`: `/inbox` dialog and a toast for a waiting handoff.
 - `get_inbox` shows the current project only (`all_projects: true` for all).
 - Fixed: a removed or completed handoff that the owner had approved was still delivered.
+- `raios memory` ranks by keywords (BM25) and meaning together, so entries that contain the query words come first. When no query word occurs in any memory file it says so instead of listing unrelated text. `--json` adds `rrf`, `source` and `matched_terms`.
 - Six MCP task tools: `tasks_next`, `task_claim`, `task_release`, `task_complete` (summary required), `task_cancel`, `plan_list`. They run the same code as `raios tasks ...`; `task_claim` needs an agent started with `raios run`.
 - `raios tasks cancel <id> [--force] [--note ...]` cancels a task and marks its plan box; a task a session holds needs `--force`. `raios tasks rm <id>` deletes unplanned work and logs it; a plan task is refused because it would return at the next import.
 - `raios plan list` shows tracked plan files with counts; `raios plan show <file>` lists a plan's tasks; `raios plan close <file> [--cancelled] [--summary ...] [--apply]` closes the not-started tasks and ticks the boxes (preview without `--apply`; tasks a session works on are left alone).

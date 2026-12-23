@@ -126,7 +126,7 @@ fn cmd_memory_search(query: &str, top: usize, dev_ops: &Path, json: bool) {
         Err(e) => eprintln!("Index error: {e}"),
     }
 
-    let results = match cortex.search_with_filter(query, top, MEMORY_PATTERNS) {
+    let results = match cortex.search_memory(query, top, MEMORY_PATTERNS) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("Search error: {e}");
@@ -135,7 +135,7 @@ fn cmd_memory_search(query: &str, top: usize, dev_ops: &Path, json: bool) {
     };
 
     if results.is_empty() {
-        eprintln!("No memory entries found for query. Try: raios cortex-index");
+        eprintln!("No memory entries found: none of the query words occur in the memory files. Try other words, or: raios cortex-index");
         return;
     }
 
@@ -150,7 +150,8 @@ fn cmd_memory_search(query: &str, top: usize, dev_ops: &Path, json: bool) {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 serde_json::json!({
-                    "rank": i + 1, "score": r.score, "project": project,
+                    "rank": i + 1, "score": r.score, "rrf": r.rrf, "source": r.source,
+                    "matched_terms": r.matched_terms, "project": project,
                     "file": r.path, "line": r.start_line, "snippet": r.text.trim()
                 })
             })
@@ -172,8 +173,9 @@ fn cmd_memory_search(query: &str, top: usize, dev_ops: &Path, json: bool) {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             println!(
-                "[{}] {}%  {} / {}:{}",
+                "[{}] {:<8} {}%  {} / {}:{}",
                 i + 1,
+                r.source,
                 score_pct,
                 project,
                 filename,

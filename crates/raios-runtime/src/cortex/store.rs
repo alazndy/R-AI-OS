@@ -340,6 +340,24 @@ impl VectorEngine {
         top_k: usize,
         keep: impl Fn(&str) -> bool,
     ) -> Vec<VectorResult> {
+        self.scored_where(query_emb, keep)
+            .into_iter()
+            .take(top_k)
+            .map(|(score, meta)| VectorResult {
+                path: meta.path.clone(),
+                start_line: meta.start_line,
+                text: meta.text.clone(),
+                score,
+            })
+            .collect()
+    }
+
+    /// Every chunk whose path passes `keep`, best vector match first, one per distinct text.
+    pub fn scored_where(
+        &self,
+        query_emb: &Embedding,
+        keep: impl Fn(&str) -> bool,
+    ) -> Vec<(f32, &ChunkMeta)> {
         let query = EmbPoint(*query_emb);
         let mut scored: Vec<(f32, &ChunkMeta)> = self
             .metas
@@ -358,13 +376,6 @@ impl VectorEngine {
         scored
             .into_iter()
             .filter(|(_, meta)| seen.insert(meta.text.as_str()))
-            .take(top_k)
-            .map(|(score, meta)| VectorResult {
-                path: meta.path.clone(),
-                start_line: meta.start_line,
-                text: meta.text.clone(),
-                score,
-            })
             .collect()
     }
 
