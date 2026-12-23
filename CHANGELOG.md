@@ -4,6 +4,8 @@
 
 - A handoff can reach a running Claude Code session: `raios handoffs hook` and `raios handoffs take <id>`.
 - `raios handoff --to claude-kaira --account <name>` addresses one Claude account.
+- `raios handoff --to-session <run-id>` addresses one running session (`RUN` in `raios sessions --active`); it replaces `--to` and is refused for an unknown, ended or other-project run. Only that session is offered the handoff, and it never replaces an account handoff. `raios handoffs list` shows the session. No schema change.
+- `raios handoffs hook --event post-tool` is the same notice for the Claude Code `PostToolUse` hook (JSON `additionalContext`), so a working session sees a handoff without the user typing. An idle session still waits for the next prompt. Add the hook to the Claude settings yourself.
 - With the hook installed, an interactive Claude session no longer asks about a handoff at start.
 - New Claude Code mod `raios-inbox`: handoff inbox above the prompt, with send and open-in-tmux buttons.
 - New OpenCode plugin `raios-inbox`: `/inbox` dialog and a toast for a waiting handoff.

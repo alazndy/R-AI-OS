@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 pub(super) fn cmd_handoffs(command: super::HandoffsCmd, json: bool) -> anyhow::Result<()> {
     use std::io::IsTerminal;
     match &command {
-        super::HandoffsCmd::Hook => {
-            super::handoff_hook::cmd_hook();
+        super::HandoffsCmd::Hook { event } => {
+            super::handoff_hook::cmd_hook(*event == super::HookEvent::PostTool);
             return Ok(());
         }
         super::HandoffsCmd::Take { id } => return super::handoff_hook::cmd_take(id),
@@ -106,7 +106,7 @@ pub(super) fn cmd_handoffs(command: super::HandoffsCmd, json: bool) -> anyhow::R
                 println!("Handoff removed from queue and default list: {id}. History retained with --all.");
             }
         }
-        super::HandoffsCmd::Hook | super::HandoffsCmd::Take { .. } => {}
+        super::HandoffsCmd::Hook { .. } | super::HandoffsCmd::Take { .. } => {}
     }
     Ok(())
 }
@@ -198,8 +198,11 @@ fn check_account(account: &str, to_agent: &str) -> Result<(), String> {
     }
 }
 
+// shortcut: eight loose CLI arguments, bundle them in a struct when a ninth is added.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn cmd_handoff(
-    to: HandoffTarget,
+    to: Option<HandoffTarget>,
+    to_session: Option<String>,
     status: HandoffStatus,
     msg: Option<String>,
     report_path: Option<PathBuf>,
@@ -219,11 +222,11 @@ pub(super) fn cmd_handoff(
 
     let from_agent =
         std::env::var("RAIOS_AGENT_IDENTITY").unwrap_or_else(|_| "claude_kaira".into());
-    let to_agent = to.as_str();
     let status_str = status.as_str();
     let from_account = raios_core::db::handoff_account(&from_agent);
-    if let Some(account) = &account {
-        if let Err(problem) = check_account(account, to_agent) {
+    let from_session = std::env::var("RAIOS_WRAPPER_RUN_ID").ok();
+    if let (Some(account), Some(to)) = (&account, to) {
+        if let Err(problem) = check_account(account, to.as_str()) {
             eprintln!("Handoff failed: {problem}");
             std::process::exit(1);
         }
@@ -237,6 +240,28 @@ pub(super) fn cmd_handoff(
             eprintln!("Handoff failed: could not open control plane DB: {e}");
             std::process::exit(1);
         }
+    };
+    // `--to-session` names one running session; its agent is the receiver.
+    let session_target = match &to_session {
+        Some(run_id) => {
+            if from_session.as_deref() == Some(run_id.as_str()) {
+                eprintln!("Handoff failed: --to-session names this session itself.");
+                std::process::exit(1);
+            }
+            match raios_core::db::handoff_target_session(&conn, run_id, &project_path_str) {
+                Ok(target) => Some(target),
+                Err(e) => {
+                    eprintln!("Handoff failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        None => None,
+    };
+    let to_agent = match (&session_target, to) {
+        (Some(target), _) => target.agent.as_str(),
+        (None, Some(to)) => to.as_str(),
+        (None, None) => unreachable!("clap requires --to or --to-session"),
     };
     let trace_block = raios_runtime::trace_recall::relevant_trace_block(
         &conn,
@@ -255,7 +280,7 @@ pub(super) fn cmd_handoff(
         std::process::exit(1);
     }
 
-    let ids = match raios_core::db::create_handoff_workflow_for_account(
+    let ids = match raios_core::db::create_handoff_workflow_for_address(
         &conn,
         raios_core::db::HandoffWorkflowInput {
             project_path: &project_path_str,
@@ -266,8 +291,14 @@ pub(super) fn cmd_handoff(
             diff_stat: diff_stat.as_deref(),
             report: Some(&report),
         },
-        account.as_deref(),
-        from_account.as_deref(),
+        &raios_core::db::HandoffAddress {
+            account: account.as_deref(),
+            session: session_target.as_ref().map(|t| t.run_id.as_str()),
+        },
+        &raios_core::db::HandoffAddress {
+            account: from_account.as_deref(),
+            session: from_session.as_deref(),
+        },
     ) {
         Ok(ids) => ids,
         Err(e) => {
