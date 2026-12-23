@@ -84,6 +84,7 @@ fn complete_with(
 mod tests {
     use super::*;
     use raios_core::plan_tasks::verify::VerifyRun;
+    use raios_core::test_support::IsolatedDb;
     use std::cell::Cell;
 
     /// An in-memory DB with one plan under a registered project; returns the leaf task id.
@@ -133,6 +134,8 @@ mod tests {
     #[test]
     fn passing_verify_completes_the_task() {
         let d = tempfile::tempdir().unwrap();
+        // Completing a task also opens the default DB (SwarmStore).
+        let _db = IsolatedDb::new();
         let (mut c, id) = setup(d.path(), "work (verify: cargo test)");
         complete_with(&mut c, &id, Some("ok"), false, &pass).unwrap();
         assert_eq!(status(&c, &id), "completed");
@@ -141,6 +144,7 @@ mod tests {
     #[test]
     fn failing_verify_marks_the_task_failed_and_keeps_the_output() {
         let d = tempfile::tempdir().unwrap();
+        let _db = IsolatedDb::new();
         let (mut c, id) = setup(d.path(), "work (verify: cargo test)");
         let err = complete_with(&mut c, &id, Some("ok"), false, &fail)
             .err()
@@ -156,6 +160,7 @@ mod tests {
     #[test]
     fn a_command_off_the_allow_list_never_runs_and_leaves_the_task_alone() {
         let d = tempfile::tempdir().unwrap();
+        let _db = IsolatedDb::new();
         let (mut c, id) = setup(d.path(), "work (verify: rm -rf x)");
         let called = Cell::new(false);
         let spy = |_: &std::path::Path, _: &[String]| {
@@ -171,6 +176,7 @@ mod tests {
     #[test]
     fn skip_verify_completes_without_running_and_logs_it() {
         let d = tempfile::tempdir().unwrap();
+        let _db = IsolatedDb::new();
         let (mut c, id) = setup(d.path(), "work (verify: cargo test)");
         let called = Cell::new(false);
         let spy = |_: &std::path::Path, _: &[String]| {
@@ -193,6 +199,7 @@ mod tests {
     #[test]
     fn a_task_without_a_marker_completes_without_a_runner() {
         let d = tempfile::tempdir().unwrap();
+        let _db = IsolatedDb::new();
         let (mut c, id) = setup(d.path(), "work");
         let boom = |_: &std::path::Path, _: &[String]| -> Result<VerifyRun> { panic!("ran") };
         complete_with(&mut c, &id, None, false, &boom).unwrap();

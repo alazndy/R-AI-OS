@@ -10,6 +10,7 @@
 - `get_inbox` shows the current project only (`all_projects: true` for all).
 - Fixed: a removed or completed handoff that the owner had approved was still delivered.
 - Plan items can carry `(verify: <command>)`. Completing the task runs it first; a failure marks the task `failed` with the output tail. Only `cargo test|check|clippy|build|fmt`, `npm|pnpm|yarn test`, `pytest` and `go test` run, with no shell, inside the task's registered project, 120 s limit. `raios task-update --skip-verify` bypasses and logs it; MCP `task_complete` cannot.
+- Fixed: a project registered through a symlink, or any project on Windows, was not matched to its plan files, so their tasks had no project.
 - Six MCP task tools: `tasks_next`, `task_claim`, `task_release`, `task_complete` (summary required), `task_cancel`, `plan_list`. They run the same code as `raios tasks ...`; `task_claim` needs an agent started with `raios run`.
 - `raios tasks cancel <id> [--force] [--note ...]` cancels a task and marks its plan box; a task a session holds needs `--force`. `raios tasks rm <id>` deletes unplanned work and logs it; a plan task is refused because it would return at the next import.
 - `raios plan list` shows tracked plan files with counts; `raios plan show <file>` lists a plan's tasks; `raios plan close <file> [--cancelled] [--summary ...] [--apply]` closes the not-started tasks and ticks the boxes (preview without `--apply`; tasks a session works on are left alone).
