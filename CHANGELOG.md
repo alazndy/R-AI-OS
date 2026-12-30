@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Security: updated `zbus` to 5.19.2 and `zvariant` to 5.15.2 in both lockfiles (RUSTSEC-2026-0724, -0740, -0741). A crafted D-Bus message could cut the connection or use up memory.
 - A handoff can reach a running Claude Code session: `raios handoffs hook` and `raios handoffs take <id>`.
 - `raios handoff --to claude-kaira --account <name>` addresses one Claude account.
 - `raios handoff --to-session <run-id>` addresses one running session (`RUN` in `raios sessions --active`); it replaces `--to` and is refused for an unknown, ended or other-project run. Only that session is offered the handoff, and it never replaces an account handoff. `raios handoffs list` shows the session. No schema change.
