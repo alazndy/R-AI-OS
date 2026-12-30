@@ -45,6 +45,7 @@ For `docs/superpowers/{specs,plans}/*.md` in every registered project.
 - Siblings run in file order: each depends on the one before it.
 - `(parallel)` at the end of a heading removes the dependency on the previous sibling.
 - `(after: 1, 3)` at the end of a heading depends on those siblings, by their number in the file.
+- `(verify: cargo test -p x)` at the end of a checkbox runs that command before the task can be completed. A failing command marks the task failed. Only these tools run: `cargo test|check|clippy|build|fmt`, `npm|pnpm|yarn test`, `pytest`, `go test`. No shell syntax. The plan file must lie inside the task's registered project. `raios task-update --skip-verify` bypasses it and logs the bypass; MCP `task_complete` cannot bypass.
 - A checkbox with a marker: `- [ ]`, `- [~]`, `- [x]`, `- [-]`.
 - `(agent: codex)` at the end of a heading is a hint for `raios tasks dispatch`. A line `files: a.rs, b.rs` under a heading lists the files the task edits; `dispatch` uses it to warn about overlap.
 - The plan title is the first `#` heading. The plan status is derived (see below).

@@ -5,3 +5,4 @@
 pub mod grammar;
 pub mod report;
 pub mod sync;
+pub mod verify;

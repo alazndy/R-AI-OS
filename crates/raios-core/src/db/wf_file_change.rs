@@ -3,14 +3,30 @@ use rusqlite::{params, Connection, Result};
 pub fn project_id_for_file_path(conn: &Connection, path: &str) -> Option<i64> {
     let target = path.replace('\\', "/");
     let projects = load_all_projects(conn).ok()?;
-    projects
-        .into_iter()
+    let as_written = projects
+        .iter()
         .filter_map(|project| {
             let root = project.path.replace('\\', "/");
             // Whole path components: `/p/app-two` is not inside `/p/app`.
             Path::new(&target)
                 .starts_with(&root)
                 .then_some((project.id, root.len()))
+        })
+        .max_by_key(|(_, len)| *len)
+        .map(|(id, _)| id);
+    if as_written.is_some() {
+        return as_written;
+    }
+    // One side may be canonical and the other not: a symlinked folder, macOS `/var`, or the
+    // `\\?\` prefix on Windows.
+    let target = Path::new(path).canonicalize().ok()?;
+    projects
+        .iter()
+        .filter_map(|project| {
+            let root = Path::new(&project.path).canonicalize().ok()?;
+            target
+                .starts_with(&root)
+                .then_some((project.id, root.as_os_str().len()))
         })
         .max_by_key(|(_, len)| *len)
         .map(|(id, _)| id)
@@ -293,5 +309,24 @@ mod tests {
         assert!(project_id_for_file_path(&conn, "/p/app").is_some());
         assert!(project_id_for_file_path(&conn, "/p/app/src/a.rs").is_some());
         assert!(project_id_for_file_path(&conn, "/p/app-two").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_registered_through_a_symlink_is_found_by_its_real_path() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().canonicalize().unwrap().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("a.md"), "x").unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate_existing(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO projects (name, path) VALUES ('app', ?1)",
+            params![link.to_string_lossy()],
+        )
+        .unwrap();
+        assert!(project_id_for_file_path(&conn, &real.join("a.md").to_string_lossy()).is_some());
     }
 }
