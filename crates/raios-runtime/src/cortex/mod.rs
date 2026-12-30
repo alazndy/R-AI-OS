@@ -15,6 +15,7 @@
 
 pub mod chunker;
 pub mod embedder;
+pub mod lexical;
 pub mod store;
 
 use anyhow::Result;
@@ -32,7 +33,7 @@ use store::{ChunkMeta, VectorEngine, VectorResult};
 use crate::search::indexer::{INDEXED_EXTS, SKIP_DIRS};
 
 /// File name patterns used for memory-targeted indexing and search.
-/// Exact filename match (case-sensitive). Used by `index_memory_files` and `search_with_filter`.
+/// Exact filename match (case-sensitive). Used by `index_memory_files` and `search_memory`.
 pub const MEMORY_PATTERNS: &[&str] = &["memory.md", "AGENTS.md", "MASTER.md", "CLAUDE.md"];
 
 /// Hard cap: never index more than this many files in one call.
@@ -40,6 +41,19 @@ pub const MEMORY_PATTERNS: &[&str] = &["memory.md", "AGENTS.md", "MASTER.md", "C
 const MAX_FILES_PER_INDEX: usize = 5_000;
 
 // ─── Public Cortex struct ─────────────────────────────────────────────────────
+
+/// One memory search hit. `score` is the vector cosine; order follows `rrf`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MemoryHit {
+    pub path: String,
+    pub start_line: usize,
+    pub text: String,
+    pub score: f32,
+    pub rrf: f64,
+    pub matched_terms: usize,
+    /// "both", "keyword" or "semantic".
+    pub source: &'static str,
+}
 
 /// The semantic memory engine. Wraps the embedder and vector store.
 pub struct Cortex {
@@ -242,17 +256,59 @@ impl Cortex {
         Ok(indexed)
     }
 
-    /// Semantic search over the files whose names match any of `filename_patterns`.
-    pub fn search_with_filter(
+    /// Memory search: keyword (BM25) and vector rankings fused with RRF.
+    ///
+    /// Keyword rank counts double, so chunks that contain the query words lead and
+    /// vector-only chunks fill the rest. If no query word occurs anywhere in the
+    /// searched files the result is empty: the vector score cannot tell that case
+    /// apart (a nonsense query still scores about 0.8).
+    pub fn search_memory(
         &self,
         query: &str,
         top_k: usize,
         filename_patterns: &[&str],
-    ) -> Result<Vec<VectorResult>> {
+    ) -> Result<Vec<MemoryHit>> {
+        const RRF_K: f64 = 60.0;
+        const VECTOR_POOL: usize = 20;
+
         let emb = self.embedder.embed_one(query)?;
-        Ok(self.engine.query_where(&emb, top_k, |path| {
-            filename_patterns.iter().any(|pat| path.ends_with(pat))
-        }))
+        let ranked = self.engine.scored_where(&emb, |p| {
+            filename_patterns.iter().any(|pat| p.ends_with(pat))
+        });
+        let texts: Vec<&str> = ranked.iter().map(|(_, m)| m.text.as_str()).collect();
+        let lex = lexical::bm25(&texts, query);
+        if lex.terms > 0 && lex.known == 0 {
+            return Ok(Vec::new());
+        }
+
+        let vector_rank: Vec<usize> = (0..ranked.len().min(VECTOR_POOL)).collect();
+        let lex_rank: Vec<usize> = lex.hits.iter().map(|h| h.0).collect();
+        let matched: std::collections::HashMap<usize, usize> =
+            lex.hits.iter().map(|h| (h.0, h.2)).collect();
+        let fused = lexical::rrf(&[&vector_rank, &lex_rank, &lex_rank], RRF_K);
+
+        Ok(fused
+            .into_iter()
+            .take(top_k)
+            .map(|(i, rrf)| {
+                let (score, meta) = ranked[i];
+                let m = matched.get(&i).copied().unwrap_or(0);
+                let source = match (m > 0, i < VECTOR_POOL) {
+                    (true, true) => "both",
+                    (true, false) => "keyword",
+                    _ => "semantic",
+                };
+                MemoryHit {
+                    path: meta.path.clone(),
+                    start_line: meta.start_line,
+                    text: meta.text.clone(),
+                    score,
+                    rrf,
+                    matched_terms: m,
+                    source,
+                }
+            })
+            .collect())
     }
 
     /// Number of chunks currently in the index.

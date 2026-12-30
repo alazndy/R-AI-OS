@@ -11,6 +11,7 @@
 - New OpenCode plugin `raios-inbox`: `/inbox` dialog and a toast for a waiting handoff.
 - `get_inbox` shows the current project only (`all_projects: true` for all).
 - Fixed: a removed or completed handoff that the owner had approved was still delivered.
+- `raios memory` ranks by keywords (BM25) and meaning together, so entries that contain the query words come first. When no query word occurs in any memory file it says so instead of listing unrelated text. `--json` adds `rrf`, `source` and `matched_terms`.
 - Plan items can carry `(verify: <command>)`. Completing the task runs it first; a failure marks the task `failed` with the output tail. Only `cargo test|check|clippy|build|fmt`, `npm|pnpm|yarn test`, `pytest` and `go test` run, with no shell, inside the task's registered project, 120 s limit. `raios task-update --skip-verify` bypasses and logs it; MCP `task_complete` cannot.
 - Fixed: a project registered through a symlink, or any project on Windows, was not matched to its plan files, so their tasks had no project.
 - Six MCP task tools: `tasks_next`, `task_claim`, `task_release`, `task_complete` (summary required), `task_cancel`, `plan_list`. They run the same code as `raios tasks ...`; `task_claim` needs an agent started with `raios run`.
