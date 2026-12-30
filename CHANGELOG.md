@@ -4,12 +4,16 @@
 
 - A handoff can reach a running Claude Code session: `raios handoffs hook` and `raios handoffs take <id>`.
 - `raios handoff --to claude-kaira --account <name>` addresses one Claude account.
+- `raios handoff --to-session <run-id>` addresses one running session (`RUN` in `raios sessions --active`); it replaces `--to` and is refused for an unknown, ended or other-project run. Only that session is offered the handoff, and it never replaces an account handoff. `raios handoffs list` shows the session. No schema change.
+- `raios handoffs hook --event post-tool` is the same notice for the Claude Code `PostToolUse` hook (JSON `additionalContext`), so a working session sees a handoff without the user typing. An idle session still waits for the next prompt. Add the hook to the Claude settings yourself.
 - With the hook installed, an interactive Claude session no longer asks about a handoff at start.
 - New Claude Code mod `raios-inbox`: handoff inbox above the prompt, with send and open-in-tmux buttons.
 - New OpenCode plugin `raios-inbox`: `/inbox` dialog and a toast for a waiting handoff.
 - `get_inbox` shows the current project only (`all_projects: true` for all).
 - Fixed: a removed or completed handoff that the owner had approved was still delivered.
 - `raios memory` ranks by keywords (BM25) and meaning together, so entries that contain the query words come first. When no query word occurs in any memory file it says so instead of listing unrelated text. `--json` adds `rrf`, `source` and `matched_terms`.
+- Plan items can carry `(verify: <command>)`. Completing the task runs it first; a failure marks the task `failed` with the output tail. Only `cargo test|check|clippy|build|fmt`, `npm|pnpm|yarn test`, `pytest` and `go test` run, with no shell, inside the task's registered project, 120 s limit. `raios task-update --skip-verify` bypasses and logs it; MCP `task_complete` cannot.
+- Fixed: a project registered through a symlink, or any project on Windows, was not matched to its plan files, so their tasks had no project.
 - Six MCP task tools: `tasks_next`, `task_claim`, `task_release`, `task_complete` (summary required), `task_cancel`, `plan_list`. They run the same code as `raios tasks ...`; `task_claim` needs an agent started with `raios run`.
 - `raios tasks cancel <id> [--force] [--note ...]` cancels a task and marks its plan box; a task a session holds needs `--force`. `raios tasks rm <id>` deletes unplanned work and logs it; a plan task is refused because it would return at the next import.
 - `raios plan list` shows tracked plan files with counts; `raios plan show <file>` lists a plan's tasks; `raios plan close <file> [--cancelled] [--summary ...] [--apply]` closes the not-started tasks and ticks the boxes (preview without `--apply`; tasks a session works on are left alone).
