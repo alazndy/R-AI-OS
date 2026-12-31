@@ -238,11 +238,7 @@ pub(super) fn cmd_commit(
     let projects = raios_core::entities::load_entities(dev_ops);
     let commit_msg = message.as_deref().unwrap_or("chore: raios auto-sync");
     let candidates: Vec<_> = if let Some(q) = project {
-        let q = q.to_lowercase();
-        projects
-            .into_iter()
-            .filter(|p| p.name.to_lowercase().contains(&q))
-            .collect()
+        raios_core::entities::match_by_name(projects, &q)
     } else {
         projects
     };

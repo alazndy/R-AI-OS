@@ -32,10 +32,8 @@ pub fn cmd_security(target: Option<String>, full: bool, watch: bool, dev_ops: &P
     } else {
         let projects = raios_core::entities::load_entities(dev_ops);
         if let Some(ref q) = project_filter {
-            let q = q.to_lowercase();
-            projects
+            raios_core::entities::match_by_name(projects, q)
                 .into_iter()
-                .filter(|p| p.name.to_lowercase().contains(&q))
                 .map(|p| (p.name, p.local_path))
                 .collect()
         } else {

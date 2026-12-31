@@ -278,8 +278,7 @@ pub const WATCHED_EXTS: &[&str] = &[
 // ─── Regex cache ─────────────────────────────────────────────────────────────
 
 pub(super) fn compiled_pattern_regexes() -> &'static Vec<Option<regex::Regex>> {
-    static COMPILED: std::sync::OnceLock<Vec<Option<regex::Regex>>> =
-        std::sync::OnceLock::new();
+    static COMPILED: std::sync::OnceLock<Vec<Option<regex::Regex>>> = std::sync::OnceLock::new();
     COMPILED.get_or_init(|| {
         PATTERNS
             .iter()
