@@ -346,6 +346,16 @@ fn send_toast(path: &Path, issues: &[raios_core::security::SecurityIssue]) {
     }
 }
 
+/// Registered projects for an explicit name, including those on hold.
+fn selected(query: &str) -> Vec<raios_core::entities::EntityProject> {
+    raios_core::db::open_db()
+        .and_then(|conn| raios_core::entities::select_registered_entities(&conn, query))
+        .unwrap_or_else(|e| {
+            eprintln!("Cannot read the project list: {e}");
+            Vec::new()
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,14 +513,4 @@ mod tests {
              registered project and persist a score"
         );
     }
-}
-
-/// Registered projects for an explicit name, including those on hold.
-fn selected(query: &str) -> Vec<raios_core::entities::EntityProject> {
-    raios_core::db::open_db()
-        .and_then(|conn| raios_core::entities::select_registered_entities(&conn, query))
-        .unwrap_or_else(|e| {
-            eprintln!("Cannot read the project list: {e}");
-            Vec::new()
-        })
 }
