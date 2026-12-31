@@ -240,7 +240,7 @@ fn daemon_vector_search_opt(
         let v: serde_json::Value = serde_json::from_str(&line).ok()?;
         if v["event"] == "VectorResults" {
             if v["vector_timed_out"] == true {
-                eprintln!("Warning: semantic search gave no answer in time; keyword results only.");
+                eprintln!("Warning: the daemon returned no semantic results (timeout or error); keyword only.");
             }
             return serde_json::from_value(v["vector_hits"].clone()).ok();
         }

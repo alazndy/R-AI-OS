@@ -45,6 +45,8 @@ impl CortexWorkerState {
                 // Scanning checks persisted mtimes; only changed files run inference.
                 // Answer from what is stored, then catch up: indexing changed files
                 // can take far longer than the client waits.
+                // shortcut: one worker thread, so the next search still waits for
+                // that catch-up; index on a second thread if this shows up.
                 let known = self.cortex.has_indexed(scope.as_deref());
                 if !known {
                     self.index(scope.as_deref());
@@ -53,7 +55,11 @@ impl CortexWorkerState {
                     Some(dir) => self.cortex.search_scoped(&query, top_k, dir),
                     None => self.cortex.search(&query, top_k),
                 };
-                let _ = reply.send(hits.unwrap_or_default());
+                // Dropping `reply` tells the client there is no answer.
+                match hits {
+                    Ok(hits) => drop(reply.send(hits)),
+                    Err(e) => eprintln!("[Cortex Worker] Search failed: {e:?}"),
+                }
                 if known {
                     self.index(scope.as_deref());
                 }

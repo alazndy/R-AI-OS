@@ -1096,6 +1096,10 @@ mod dispatch_loop_tests {
             "expected VectorResults event, got: {resp}"
         );
         assert!(
+            resp.contains("\"vector_timed_out\":true"),
+            "a missing answer must be reported, got: {resp}"
+        );
+        assert!(
             resp.contains("\"results\":[]"),
             "expected results to be empty when no worker is active, got: {resp}"
         );
