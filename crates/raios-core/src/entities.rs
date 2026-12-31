@@ -80,7 +80,7 @@ pub fn select_registered_entities(
 
 /// An exact name wins; only without one does a partial name select projects, so
 /// "app" does not also pick its "app-feature" worktrees.
-pub fn match_by_name(projects: Vec<EntityProject>, query: &str) -> Vec<EntityProject> {
+fn match_by_name(projects: Vec<EntityProject>, query: &str) -> Vec<EntityProject> {
     let query = query.to_lowercase();
     let exact = projects.iter().any(|p| p.name.to_lowercase() == query);
     projects

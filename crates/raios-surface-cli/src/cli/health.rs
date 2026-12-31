@@ -235,12 +235,16 @@ pub(super) fn cmd_commit(
 ) {
     use raios_runtime::filebrowser::{git_commit, git_is_dirty, git_push};
 
-    let projects = raios_core::entities::load_entities(dev_ops);
     let commit_msg = message.as_deref().unwrap_or("chore: raios auto-sync");
     let candidates: Vec<_> = if let Some(q) = project {
-        raios_core::entities::match_by_name(projects, &q)
+        raios_core::db::open_db()
+            .and_then(|conn| raios_core::entities::select_registered_entities(&conn, &q))
+            .unwrap_or_else(|e| {
+                eprintln!("Cannot read the project list: {e}");
+                Vec::new()
+            })
     } else {
-        projects
+        raios_core::entities::load_entities(dev_ops)
     };
 
     #[derive(serde::Serialize)]
