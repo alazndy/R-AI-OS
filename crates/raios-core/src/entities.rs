@@ -75,19 +75,25 @@ pub fn select_registered_entities(
             })
             .collect());
     }
-    let exact: Vec<_> = projects
-        .iter()
-        .filter(|p| p.name.eq_ignore_ascii_case(query))
-        .cloned()
-        .collect();
-    if !exact.is_empty() {
-        return Ok(exact);
-    }
+    Ok(match_by_name(projects, query))
+}
+
+/// An exact name wins; only without one does a partial name select projects, so
+/// "app" does not also pick its "app-feature" worktrees.
+fn match_by_name(projects: Vec<EntityProject>, query: &str) -> Vec<EntityProject> {
     let query = query.to_lowercase();
-    Ok(projects
+    let exact = projects.iter().any(|p| p.name.to_lowercase() == query);
+    projects
         .into_iter()
-        .filter(|p| p.name.to_lowercase().contains(&query))
-        .collect())
+        .filter(|p| {
+            let name = p.name.to_lowercase();
+            if exact {
+                name == query
+            } else {
+                name.contains(&query)
+            }
+        })
+        .collect()
 }
 
 pub fn save_entities(_dev_ops: &Path, projects: Vec<EntityProject>) -> std::io::Result<()> {
@@ -308,6 +314,24 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(select_registered_entities(&conn, " ").is_err());
+    }
+
+    #[test]
+    fn an_exact_name_excludes_partial_matches() {
+        let named = |n: &str| EntityProject {
+            name: n.into(),
+            category: String::new(),
+            local_path: PathBuf::new(),
+            github: None,
+            status: String::new(),
+            stars: None,
+            last_commit: None,
+            version: None,
+            version_nickname: None,
+        };
+        let all = vec![named("App"), named("app-feature")];
+        assert_eq!(match_by_name(all.clone(), "app").len(), 1);
+        assert_eq!(match_by_name(all, "ap").len(), 2);
     }
 
     #[test]

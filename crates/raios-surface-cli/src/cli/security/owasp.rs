@@ -30,16 +30,13 @@ pub fn cmd_security(target: Option<String>, full: bool, watch: bool, dev_ops: &P
     let targets: Vec<(String, std::path::PathBuf)> = if let Some(path) = scan_path {
         vec![("custom".into(), path)]
     } else {
-        let projects = raios_core::entities::load_entities(dev_ops);
         if let Some(ref q) = project_filter {
-            let q = q.to_lowercase();
-            projects
+            selected(q)
                 .into_iter()
-                .filter(|p| p.name.to_lowercase().contains(&q))
                 .map(|p| (p.name, p.local_path))
                 .collect()
         } else {
-            projects
+            raios_core::entities::load_entities(dev_ops)
                 .into_iter()
                 .map(|p| (p.name, p.local_path))
                 .collect()
@@ -347,6 +344,16 @@ fn send_toast(path: &Path, issues: &[raios_core::security::SecurityIssue]) {
     {
         eprintln!("[guard] toast failed (non-fatal): {e}");
     }
+}
+
+/// Registered projects for an explicit name, including those on hold.
+fn selected(query: &str) -> Vec<raios_core::entities::EntityProject> {
+    raios_core::db::open_db()
+        .and_then(|conn| raios_core::entities::select_registered_entities(&conn, query))
+        .unwrap_or_else(|e| {
+            eprintln!("Cannot read the project list: {e}");
+            Vec::new()
+        })
 }
 
 #[cfg(test)]

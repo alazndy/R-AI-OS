@@ -353,7 +353,7 @@ pub async fn handle_client_connection(h: ClientHandle) {
                             if let Some(query) = v["query"].as_str() {
                                 let top_k = v["top_k"].as_u64().unwrap_or(10) as usize;
                                 let scope = v["scope"].as_str().map(std::path::PathBuf::from);
-                                let vector_hits = {
+                                let answer = {
                                     let tx_opt = { state_for_client.read().await.cortex_tx.clone() };
                                     match tx_opt {
                                         Some(tx) => {
@@ -369,14 +369,15 @@ pub async fn handle_client_connection(h: ClientHandle) {
                                                     .await
                                                     .ok()
                                                     .and_then(|r| r.ok())
-                                                    .unwrap_or_default()
                                             } else {
-                                                vec![]
+                                                None
                                             }
                                         }
-                                        None => vec![],
+                                        None => None,
                                     }
                                 };
+                                let timed_out = answer.is_none();
+                                let vector_hits = answer.unwrap_or_default();
                                 let bm25_hits = {
                                     let s = state_for_client.read().await;
                                     if let Some(ref idx) = s.index { idx.search(query) } else { vec![] }
@@ -397,7 +398,7 @@ pub async fn handle_client_connection(h: ClientHandle) {
                                     serde_json::to_string(&vector_hits),
                                 ) {
                                     let response = format!(
-                                        "{{\"event\":\"VectorResults\",\"results\":{results_json},\"vector_hits\":{hits_json}}}\n"
+                                        "{{\"event\":\"VectorResults\",\"results\":{results_json},\"vector_hits\":{hits_json},\"vector_timed_out\":{timed_out}}}\n"
                                     );
                                     let _ = writer.write_all(response.as_bytes()).await;
                                 }
@@ -1093,6 +1094,10 @@ mod dispatch_loop_tests {
         assert!(
             resp.contains("\"event\":\"VectorResults\""),
             "expected VectorResults event, got: {resp}"
+        );
+        assert!(
+            resp.contains("\"vector_timed_out\":true"),
+            "a missing answer must be reported, got: {resp}"
         );
         assert!(
             resp.contains("\"results\":[]"),

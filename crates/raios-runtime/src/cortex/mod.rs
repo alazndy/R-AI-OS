@@ -101,10 +101,6 @@ impl Cortex {
             }
         }
 
-        if indexed > 0 {
-            self.engine.rebuild_hnsw();
-            self.engine.save();
-        }
         Ok(indexed)
     }
 
@@ -133,17 +129,7 @@ impl Cortex {
             }
         }
 
-        if indexed > 0 {
-            self.engine.rebuild_hnsw();
-            self.engine.save();
-        }
         Ok(indexed)
-    }
-
-    /// Rebuilds the search index and saves to disk.
-    pub fn rebuild_index(&mut self) {
-        self.engine.rebuild_hnsw();
-        self.engine.save();
     }
 
     /// Index a single file. Returns true if it was actually indexed (or re-indexed).
@@ -196,11 +182,9 @@ impl Cortex {
         Ok(self.engine.query(&emb, top_k))
     }
 
-    /// Semantic search filtered to paths under `scope_dir`. The HNSW index is
-    /// workspace-wide and shared across every project ever indexed, so a plain
-    /// `search()` call can return hits from unrelated projects — this over-fetches
-    /// (top_k * 10) then keeps only component-aware path matches under `scope_dir`
-    /// (never a naive string prefix — "R-AI-OS" must not match "R-AI-OS-fork").
+    /// Semantic search filtered to paths under `scope_dir`. The store is shared by
+    /// every project ever indexed; matching is by path component, never by string
+    /// prefix ("R-AI-OS" must not match "R-AI-OS-fork").
     pub fn search_scoped(
         &self,
         query: &str,
@@ -208,18 +192,16 @@ impl Cortex {
         scope_dir: &Path,
     ) -> Result<Vec<VectorResult>> {
         let emb = self.embedder.embed_one(query)?;
-        let candidates = self.engine.query(&emb, top_k.saturating_mul(10));
-        let mut filtered: Vec<VectorResult> = candidates
-            .into_iter()
-            .filter(|r| crate::search::indexer::in_search_scope(Path::new(&r.path), scope_dir))
-            .collect();
-        filtered.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        filtered.truncate(top_k);
-        Ok(filtered)
+        Ok(self.engine.query_where(&emb, top_k, |path| {
+            crate::search::indexer::in_search_scope(Path::new(path), scope_dir)
+        }))
+    }
+
+    /// True when something under `scope_dir` (or anything, for `None`) is indexed.
+    pub fn has_indexed(&self, scope_dir: Option<&Path>) -> bool {
+        self.engine.has_path(|path| {
+            scope_dir.is_none_or(|d| crate::search::indexer::in_search_scope(Path::new(path), d))
+        })
     }
 
     /// Index only memory/agents/master/CLAUDE files across the workspace.
@@ -235,10 +217,6 @@ impl Cortex {
             }
         }
 
-        if indexed > 0 {
-            self.engine.rebuild_hnsw();
-            self.engine.save();
-        }
         Ok(indexed)
     }
 

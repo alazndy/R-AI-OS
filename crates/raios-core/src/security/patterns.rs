@@ -9,7 +9,7 @@ pub(super) struct Pattern {
     pub severity: Severity,
     pub pattern: &'static str,
     pub exts: &'static [&'static str],
-    /// Regex engines used here (regex-lite) don't support lookaround, so
+    /// The regex crate used here doesn't support lookaround, so
     /// exclusions that would otherwise be a negative lookahead in `pattern`
     /// are applied here instead: a match is dropped if the matched line also
     /// contains any of these literal substrings.
@@ -277,13 +277,12 @@ pub const WATCHED_EXTS: &[&str] = &[
 
 // ─── Regex cache ─────────────────────────────────────────────────────────────
 
-pub(super) fn compiled_pattern_regexes() -> &'static Vec<Option<regex_lite::Regex>> {
-    static COMPILED: std::sync::OnceLock<Vec<Option<regex_lite::Regex>>> =
-        std::sync::OnceLock::new();
+pub(super) fn compiled_pattern_regexes() -> &'static Vec<Option<regex::Regex>> {
+    static COMPILED: std::sync::OnceLock<Vec<Option<regex::Regex>>> = std::sync::OnceLock::new();
     COMPILED.get_or_init(|| {
         PATTERNS
             .iter()
-            .map(|p| regex_lite::Regex::new(p.pattern).ok())
+            .map(|p| regex::Regex::new(p.pattern).ok())
             .collect()
     })
 }

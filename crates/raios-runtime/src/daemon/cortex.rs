@@ -19,40 +19,21 @@ pub enum CortexRequest {
     },
 }
 
-#[derive(Debug, Default)]
-struct DirtyTracker {
-    dirty: bool,
-    rebuilds: usize,
-}
-
-impl DirtyTracker {
-    fn on_index_file(&mut self, is_modified: bool) {
-        if is_modified {
-            self.dirty = true;
-        }
-    }
-
-    fn on_search(&mut self) -> bool {
-        if self.dirty {
-            self.dirty = false;
-            self.rebuilds += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn on_reindex(&mut self) {
-        self.dirty = false;
-    }
-}
-
 struct CortexWorkerState {
     cortex: Cortex,
-    tracker: DirtyTracker,
 }
 
 impl CortexWorkerState {
+    fn index(&mut self, scope: Option<&std::path::Path>) {
+        let indexed = match scope {
+            Some(dir) => self.cortex.index_project(dir),
+            None => self.cortex.index_workspace(&workspace_root()),
+        };
+        if let Err(e) = indexed {
+            eprintln!("[Cortex Worker] On-demand indexing failed: {e:?}");
+        }
+    }
+
     fn handle(&mut self, req: CortexRequest) {
         match req {
             CortexRequest::Search {
@@ -62,33 +43,34 @@ impl CortexWorkerState {
                 reply,
             } => {
                 // Scanning checks persisted mtimes; only changed files run inference.
-                let indexed = match scope.as_deref() {
-                    Some(dir) => self.cortex.index_project(dir),
-                    None => self.cortex.index_workspace(&workspace_root()),
-                };
-                if let Err(e) = indexed {
-                    eprintln!("[Cortex Worker] On-demand indexing failed: {e:?}");
+                // Answer from what is stored, then catch up: indexing changed files
+                // can take far longer than the client waits.
+                // shortcut: one worker thread, so the next search still waits for
+                // that catch-up; index on a second thread if this shows up.
+                let known = self.cortex.has_indexed(scope.as_deref());
+                if !known {
+                    self.index(scope.as_deref());
                 }
-                if self.tracker.on_search() {
-                    self.cortex.rebuild_index();
-                }
-                let hits = match scope {
-                    Some(dir) => self
-                        .cortex
-                        .search_scoped(&query, top_k, &dir)
-                        .unwrap_or_default(),
-                    None => self.cortex.search(&query, top_k).unwrap_or_default(),
+                let hits = match scope.as_deref() {
+                    Some(dir) => self.cortex.search_scoped(&query, top_k, dir),
+                    None => self.cortex.search(&query, top_k),
                 };
-                let _ = reply.send(hits);
+                // Dropping `reply` tells the client there is no answer.
+                match hits {
+                    Ok(hits) => drop(reply.send(hits)),
+                    Err(e) => eprintln!("[Cortex Worker] Search failed: {e:?}"),
+                }
+                if known {
+                    self.index(scope.as_deref());
+                }
             }
             CortexRequest::IndexFile { path } => {
-                if let Ok(is_modified) = self.cortex.index_file(&path) {
-                    self.tracker.on_index_file(is_modified);
+                if let Err(e) = self.cortex.index_file(&path) {
+                    eprintln!("[Cortex Worker] Failed to index {}: {e}", path.display());
                 }
             }
             CortexRequest::Reindex { scope, reply } => {
                 let n = self.cortex.index_project(&scope).unwrap_or(0);
-                self.tracker.on_reindex();
                 let _ = reply.send(n);
             }
         }
@@ -162,7 +144,6 @@ pub fn spawn_cortex_worker(eager_indexing: bool) -> tokio::sync::mpsc::Sender<Co
                 println!("[Cortex Worker] Loading model on demand...");
                 Ok(CortexWorkerState {
                     cortex: Cortex::init()?,
-                    tracker: DirtyTracker::default(),
                 })
             });
         });
@@ -184,7 +165,6 @@ pub fn is_indexable(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[test]
     fn startup_and_file_events_do_not_load_model() {
@@ -217,43 +197,5 @@ mod tests {
             anyhow::bail!("simulated model unavailable")
         });
         assert_eq!(attempts.get(), 2);
-    }
-
-    #[test]
-    fn index_then_search_rebuilds_exactly_once() {
-        let mut tracker = DirtyTracker::default();
-        tracker.on_index_file(true);
-        assert!(tracker.dirty);
-
-        let rebuilt1 = tracker.on_search();
-        assert!(rebuilt1);
-        assert_eq!(tracker.rebuilds, 1);
-        assert!(!tracker.dirty);
-
-        let rebuilt2 = tracker.on_search();
-        assert!(!rebuilt2);
-        assert_eq!(tracker.rebuilds, 1);
-    }
-
-    #[test]
-    fn search_without_changes_never_rebuilds() {
-        let mut tracker = DirtyTracker::default();
-        let rebuilt = tracker.on_search();
-        assert!(!rebuilt);
-        assert_eq!(tracker.rebuilds, 0);
-    }
-
-    #[test]
-    fn reindex_clears_dirty() {
-        let mut tracker = DirtyTracker::default();
-        tracker.on_index_file(true);
-        assert!(tracker.dirty);
-
-        tracker.on_reindex();
-        assert!(!tracker.dirty);
-
-        let rebuilt = tracker.on_search();
-        assert!(!rebuilt);
-        assert_eq!(tracker.rebuilds, 0);
     }
 }

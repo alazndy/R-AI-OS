@@ -1,9 +1,7 @@
 use super::embedder::{Embedding, EMBEDDING_DIM};
-use instant_distance::{Builder, HnswMap, Point, Search};
 use rusqlite::{params, Connection};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 // ─── DB helpers ───────────────────────────────────────────────────────────────
 
@@ -55,16 +53,9 @@ pub struct VectorResult {
     pub score: f32,
 }
 
-// ─── HNSW point ───────────────────────────────────────────────────────────────
-
-#[derive(Clone, Debug)]
-struct EmbPoint(Embedding);
-
-impl Point for EmbPoint {
-    fn distance(&self, other: &Self) -> f32 {
-        let dot: f32 = self.0.iter().zip(other.0.iter()).map(|(a, b)| a * b).sum();
-        1.0 - dot.clamp(-1.0, 1.0)
-    }
+fn cosine(a: &Embedding, b: &Embedding) -> f32 {
+    let dot: f32 = a.iter().zip(b).map(|(a, b)| a * b).sum();
+    dot.clamp(0.0, 1.0)
 }
 
 // ─── VectorEngine ─────────────────────────────────────────────────────────────
@@ -74,10 +65,6 @@ pub struct VectorEngine {
     metas: Vec<ChunkMeta>,
     embeddings: Vec<Embedding>,
     indexed_files: HashMap<String, u64>,
-    /// Built by the first `query` after a change: building takes seconds, and
-    /// indexing many files or searching with `query_where` never needs it.
-    hnsw: OnceLock<Option<HnswMap<EmbPoint, usize>>>,
-    dirty: bool,
 }
 
 impl VectorEngine {
@@ -141,8 +128,6 @@ impl VectorEngine {
             metas,
             embeddings,
             indexed_files,
-            hnsw: OnceLock::new(),
-            dirty: false,
         }
     }
 
@@ -152,14 +137,7 @@ impl VectorEngine {
             metas: Vec::new(),
             embeddings: Vec::new(),
             indexed_files: HashMap::new(),
-            hnsw: OnceLock::new(),
-            dirty: false,
         }
-    }
-
-    /// No-op: writes are committed immediately in `upsert_file`.
-    pub fn save(&mut self) {
-        self.dirty = false;
     }
 
     /// Returns true if the file (by mtime) is already indexed and up-to-date.
@@ -223,8 +201,6 @@ impl VectorEngine {
         self.metas = new_metas;
         self.embeddings = new_embs;
         self.indexed_files.insert(file_path.to_string(), mtime_secs);
-        self.dirty = true;
-        self.rebuild_hnsw();
     }
 
     fn write_to_db(
@@ -283,73 +259,31 @@ impl VectorEngine {
     }
 
     /// Drop the HNSW index; the next `query` builds it from the current embeddings.
-    pub fn rebuild_hnsw(&mut self) {
-        self.hnsw = OnceLock::new();
-    }
-
-    fn build_hnsw(&self) -> Option<HnswMap<EmbPoint, usize>> {
-        if self.embeddings.is_empty() {
-            return None;
-        }
-        let points: Vec<EmbPoint> = self.embeddings.iter().map(|e| EmbPoint(*e)).collect();
-        let values: Vec<usize> = (0..points.len()).collect();
-        Some(Builder::default().build(points, values))
-    }
-
-    /// Query for semantically similar chunks (top-K by cosine similarity).
+    /// Top-K chunks by cosine similarity. An exact scan: building a graph index
+    /// took longer (16 s for 29k chunks) than the daemon waits for an answer.
     pub fn query(&self, query_emb: &Embedding, top_k: usize) -> Vec<VectorResult> {
-        let Some(hnsw) = self.hnsw.get_or_init(|| self.build_hnsw()) else {
-            return vec![];
-        };
+        self.query_where(query_emb, top_k, |_| true)
+    }
 
-        let point = EmbPoint(*query_emb);
-        let mut search = Search::default();
-        let mut results = Vec::new();
-
-        for item in hnsw.search(&point, &mut search) {
-            let idx: usize = *item.value;
-            if let Some(meta) = self.metas.get(idx) {
-                let dist = point.distance(item.point);
-                let score = (1.0 - dist).clamp(0.0, 1.0);
-                results.push(VectorResult {
-                    path: meta.path.clone(),
-                    start_line: meta.start_line,
-                    text: meta.text.clone(),
-                    score,
-                });
-                if results.len() >= top_k {
-                    break;
-                }
-            }
-        }
-
-        results.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        results
+    /// True when any stored chunk's path passes `keep`.
+    pub fn has_path(&self, keep: impl Fn(&str) -> bool) -> bool {
+        self.metas.iter().any(|m| keep(&m.path))
     }
 
     /// Top-K among the chunks whose path passes `keep`, each text once.
-    /// An exact scan: filtering HNSW results afterwards loses matches whenever
-    /// other files outrank the wanted ones.
+    /// Filtering before ranking keeps matches that other files outrank.
     pub fn query_where(
         &self,
         query_emb: &Embedding,
         top_k: usize,
         keep: impl Fn(&str) -> bool,
     ) -> Vec<VectorResult> {
-        let query = EmbPoint(*query_emb);
         let mut scored: Vec<(f32, &ChunkMeta)> = self
             .metas
             .iter()
             .zip(&self.embeddings)
             .filter(|(meta, _)| keep(&meta.path))
-            .map(|(meta, emb)| {
-                let score = (1.0 - query.distance(&EmbPoint(*emb))).clamp(0.0, 1.0);
-                (score, meta)
-            })
+            .map(|(meta, emb)| (cosine(query_emb, emb), meta))
             .collect();
         scored.sort_by(|a, b| b.0.total_cmp(&a.0));
 
@@ -468,7 +402,6 @@ mod tests {
                 },
             )],
         );
-        engine.save();
 
         let engine2 = make_engine_with_db(&db);
         assert_eq!(engine2.chunk_count(), 1);
@@ -495,7 +428,6 @@ mod tests {
                 },
             )],
         );
-        engine.save();
         engine.upsert_file(
             "a.rs",
             2,
@@ -508,7 +440,6 @@ mod tests {
                 },
             )],
         );
-        engine.save();
 
         let engine2 = make_engine_with_db(&db);
         assert_eq!(engine2.chunk_count(), 1);
@@ -599,7 +530,6 @@ mod tests {
                 },
             )],
         );
-        engine.save();
         assert!(engine.is_indexed("x.rs", 999));
         assert!(!engine.is_indexed("x.rs", 1000));
     }

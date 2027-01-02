@@ -78,10 +78,12 @@ pub(crate) fn resolve_project_path(project: Option<String>, dev_ops: &Path) -> P
             }
             if let Ok(conn) = raios_core::db::open_db() {
                 if let Ok(projects) = raios_core::db::load_all_projects(&conn) {
-                    if let Some(found) = projects
-                        .iter()
-                        .find(|pr| pr.name.to_lowercase().contains(&p.to_lowercase()))
-                    {
+                    let exact = projects.iter().find(|pr| pr.name.eq_ignore_ascii_case(p));
+                    if let Some(found) = exact.or_else(|| {
+                        projects
+                            .iter()
+                            .find(|pr| pr.name.to_lowercase().contains(&p.to_lowercase()))
+                    }) {
                         return PathBuf::from(&found.path);
                     }
                 }
